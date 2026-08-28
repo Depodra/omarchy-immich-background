@@ -22,7 +22,7 @@ function run(events, opts = {}) {
   }
   return { state, commands: all }
 }
-const settings = extra => ({ type: "settingsChanged", settings: Object.assign({ serverUrl: "https://x", albumIds: ["a"], order: "newest", prefetchCount: 2 }, extra) })
+const settings = extra => ({ type: "settingsChanged", settings: Object.assign({ serverUrl: "https://x", albumIds: ["a0000000-0000-4000-8000-00000000000a"], order: "newest", prefetchCount: 2 }, extra) })
 const ofType = (cmds, t) => cmds.filter(c => c.type === t)
 
 test("first pool: shows one photo and prefetches the next two", () => {
@@ -174,7 +174,7 @@ test("changing the sources clears history and queues; the first load does not", 
   const first = run([{ type: "stateLoaded", history: [U(1)], excluded: [] }, settings()])
   assert.deepEqual(first.state.history, [U(1)], "saved settings arriving is not a change")
   assert.equal(ofType(first.commands, "persist").length, 0)
-  const changed = Engine.step(first.state, settings({ albumIds: ["b"] }))
+  const changed = Engine.step(first.state, settings({ albumIds: ["b0000000-0000-4000-8000-00000000000b"] }))
   assert.deepEqual(changed.state.history, [])
   assert.deepEqual(ofType(changed.commands, "persist"), [{ type: "persist", history: [], excluded: [] }])
 })

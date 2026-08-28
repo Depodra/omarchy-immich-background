@@ -50,8 +50,13 @@ Item {
   readonly property string statePath: stateDir + "/state.json"
   readonly property string poolPath: stateDir + "/pool.json"
   readonly property string currentBackgroundLink: home + "/.local/state/omarchy/current/background"
+  readonly property string uiPath: stateDir + "/ui.json"
   readonly property string immichScript: pluginDir + "/scripts/immich.sh"
   readonly property string secretScript: pluginDir + "/scripts/secret.sh"
+  readonly property string stateScript: pluginDir + "/scripts/state.py"
+  // Byte caps on the plugin's own files, enforced by state.py on the
+  // descriptor it reads and again by the collector that receives the bytes.
+  readonly property var limits: Model.LIMITS
 
   // ------------------------------------------------------------ settings
 
@@ -67,19 +72,49 @@ Item {
     id: client
     scriptPath: root.immichScript
     secretPath: root.secretScript
+    statePath: root.stateScript
     serverUrl: root.settings.serverUrl
     env: root.scriptEnv
     onKeyMissing: root.link = Link.keyLost(root.link)
   }
 
+  // The plugin's own files are only ever read and written through state.py
+  // (see ImmichClient.readFile/writeFile): the directory and the file are
+  // checked on the descriptors then used — ours, private, a regular file,
+  // never a symlink, at most `limits.*Bytes` — and a write lands as an
+  // O_EXCL temp file renamed over the name, so a symlink planted at the
+  // destination is replaced, not written through. This FileView never loads
+  // settings.json (preload off); it only watches the path so an edit made
+  // by hand is picked up. state.py's payload goes on stdin, so a settings
+  // document holding a shared link's key never appears on a command line.
   FileView {
-    id: settingsFile
+    id: settingsWatch
     path: root.settingsPath
+    preload: false
     watchChanges: true
     printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.applySettings(Model.parseJson(text()) || {})
-    onLoadFailed: root.applySettings({})
+    onFileChanged: root.loadSettings()
+  }
+
+  // One checked read. `cb` gets the parsed document, or null when the file
+  // is missing, refused or not JSON; a refusal is reported in the panel.
+  function readStateFile(path, maxBytes, label, cb) {
+    client.readFile(path, maxBytes, function(r) {
+      if (!r.ok && r.reason !== "missing") root.fail("Could not read " + label + ": " + r.stderr)
+      cb(r.ok ? Model.parseJson(r.text) : null)
+    })
+  }
+
+  function writeStateFile(path, maxBytes, label, value) {
+    client.writeFile(path, maxBytes, JSON.stringify(value) + "\n", function(r) {
+      if (!r.ok) root.fail("Could not write " + label + ": " + r.stderr)
+    })
+  }
+
+  function loadSettings() {
+    readStateFile(settingsPath, limits.settingsBytes, "settings.json", function(parsed) {
+      root.applySettings(parsed || {})
+    })
   }
 
   function applySettings(raw) {
@@ -95,19 +130,9 @@ Item {
     for (var k in settings) merged[k] = settings[k]
     for (var p in patch) merged[p] = patch[p]
     var next = Model.normalize(merged)
-    writeJson(settingsWriter, settingsPath, next)
+    writeStateFile(settingsPath, limits.settingsBytes, "settings.json", next)
     applySettings(next)
   }
-
-  function writeJson(proc, path, value) {
-    proc.command = ["bash", "-c",
-      'umask 077 && mkdir -p "$1" && chmod 700 "$1" && printf \'%s\\n\' "$2" > "$3.tmp" && mv -f "$3.tmp" "$3"',
-      "_", stateDir, JSON.stringify(value), path]
-    proc.running = true
-  }
-
-  Process { id: settingsWriter }
-  Process { id: stateWriter }
 
   // ------------------------------------------------------------ engine
 
@@ -129,7 +154,7 @@ Item {
         display(c)
         break
       case "persist":
-        writeJson(stateWriter, statePath, { history: c.history, excluded: c.excluded })
+        writeStateFile(statePath, limits.stateBytes, "state.json", { history: c.history, excluded: c.excluded })
         break
       case "prune":
         client.prune(cacheDir, c.keep, function() { root.refreshCachedFiles() })
@@ -142,14 +167,11 @@ Item {
     }
   }
 
-  FileView {
-    id: stateFile
-    path: root.statePath
-    printErrors: false
-    onLoaded: {
-      var parsed = Model.parseJson(text()) || {}
-      root.dispatch({ type: "stateLoaded", history: parsed.history, excluded: parsed.excluded })
-    }
+  function loadState() {
+    readStateFile(statePath, limits.stateBytes, "state.json", function(parsed) {
+      var s = parsed || {}
+      root.dispatch({ type: "stateLoaded", history: s.history, excluded: s.excluded })
+    })
   }
 
   // ------------------------------------------------------------ status
@@ -207,9 +229,10 @@ Item {
   function syncGates() { dispatch({ type: "gates", download: downloadGate, cacheOnly: cacheOnly }) }
 
   // Notification daemons may render markup; photo names and places come
-  // from the server, so strip anything that could be read as a tag.
+  // from the server, so strip anything that could be read as a tag, and
+  // keep it to one line's worth.
   function notify(message) {
-    Util.execArgv(["omarchy-notification-send", String(message).replace(/[<>&]/g, " "), "-t", "3000"])
+    Util.execArgv(["omarchy-notification-send", Model.clip(message, 200).replace(/[<>&]/g, " "), "-t", "3000"])
   }
 
   function fail(message) {
@@ -298,16 +321,16 @@ Item {
     if (!serverUsable()) return
     link = Link.checking(link)
     client.check(function(r) {
-      var parsed = r.json
-      if (parsed && parsed.ok === true) {
-        root.serverVersion = String(parsed.version || "")
-        root.accountName = String(parsed.name || parsed.email || "")
+      var parsed = Model.sanitizeCheck(r.json)
+      if (parsed && parsed.ok) {
+        root.serverVersion = parsed.version
+        root.accountName = parsed.name || parsed.email
         root.serverOk()
         root.loadAlbums()
         root.checkPermissions()
         root.ensureReady()
       } else {
-        var message = parsed && parsed.error ? String(parsed.error) : (r.stderr || "Connection failed")
+        var message = parsed && parsed.error ? parsed.error : (Model.clip(r.stderr, limits.text) || "Connection failed")
         if (r.reason === "server") serverFailed(message, message)
         else root.link = Link.failed(root.link, r.reason, "", message)
       }
@@ -321,26 +344,28 @@ Item {
     permissionsChecking = true
     client.permissions(function(r) {
       root.permissionsChecking = false
-      if (r.ok && r.json && typeof r.json === "object") root.permissions = r.json
-      else root.fail("Permission check failed: " + (r.stderr || "no answer"))
+      var perms = r.ok ? Model.sanitizePermissions(r.json) : null
+      if (perms) root.permissions = perms
+      else root.fail("Permission check failed: " + (Model.clip(r.stderr, limits.text) || "no answer"))
     })
   }
 
   function can(permission) { return Model.permitted(permissions, permission) }
 
-  // A list from the server, or null (with lastError set) when it failed.
-  function parseList(r, label) {
+  // A list from the server, reduced to known fields and at most `max`
+  // items, or null (with lastError set) when the call failed.
+  function parseList(r, label, max) {
     if (!r.ok) {
-      fail(r.reason === "parse" ? label + " was not valid JSON" : label + " failed: " + r.stderr)
+      fail(r.reason === "parse" ? label + " was not valid JSON" : label + " failed: " + Model.clip(r.stderr, limits.text))
       return null
     }
-    return Model.isArray(r.json) ? r.json : []
+    return Model.sanitizeList(r.json, max)
   }
 
   function loadAlbums() {
     if (!serverUsable()) return
     client.albums(function(r) {
-      var list = root.parseList(r, "Album list")
+      var list = root.parseList(r, "Album list", limits.albums)
       if (list) { root.albums = list; root.albumsLoaded = true }
     })
   }
@@ -348,7 +373,7 @@ Item {
   function loadPeople() {
     if (!serverUsable()) return
     client.people(function(r) {
-      var list = root.parseList(r, "People list (needs person.read)")
+      var list = root.parseList(r, "People list (needs person.read)", limits.people)
       if (list) { root.people = list; root.peopleLoaded = true }
     })
   }
@@ -356,28 +381,21 @@ Item {
   function loadTags() {
     if (!serverUsable()) return
     client.tags(function(r) {
-      var list = root.parseList(r, "Tag list (needs tag.read)")
+      var list = root.parseList(r, "Tag list (needs tag.read)", limits.tags)
       if (list) { root.tags = list; root.tagsLoaded = true }
     })
   }
 
   // ------------------------------------------------------------ pool
 
-  FileView {
-    id: poolFile
-    path: root.poolPath
-    watchChanges: false
-    printErrors: false
-    onLoaded: {
-      root.pool = Model.parseJson(text())
+  // pool.json, read through the checked reader and reduced to the asset
+  // shape the plugin uses (UUID ids, cut strings, at most limits.assets).
+  function loadPool() {
+    readStateFile(poolPath, limits.poolBytes, "the photo index", function(parsed) {
+      root.pool = Model.sanitizePool(parsed)
       root.poolLoaded = true
       root.ensureReady()
-    }
-    onLoadFailed: {
-      root.pool = null
-      root.poolLoaded = true
-      root.ensureReady()
-    }
+    })
   }
 
   function refreshPool(force) {
@@ -390,12 +408,13 @@ Item {
       root.indexing = false
       if (!r.ok) {
         // A rejected key is not a server outage: no backoff retries.
-        if (r.reason === "server") root.serverFailed("Could not index photos: " + r.stderr)
-        else root.fail("Could not index photos: " + r.stderr)
+        var why = "Could not index photos: " + Model.clip(r.stderr, limits.text)
+        if (r.reason === "server") root.serverFailed(why)
+        else root.fail(why)
         return
       }
       root.serverOk()
-      poolFile.reload()
+      root.loadPool()
     })
   }
 
@@ -592,15 +611,20 @@ Item {
   // ------------------------------------------------------------ downloads
 
   function fetchDone(job, r) {
-    if (!r.ok || r.text === "") {
+    // The script prints the file it wrote: it must be in the cache and named
+    // for the asset that was asked for, or the result is not used.
+    var path = r.ok ? String(r.text) : ""
+    var placed = path.indexOf(cacheDir + "/") === 0 && Model.assetIdFromPath(path) === String(job.id)
+    if (!r.ok || !placed) {
+      var why = "Download failed: " + (Model.clip(r.stderr, limits.text) || (r.ok ? "unexpected result" : ""))
       // A rejected key is not a server outage: no backoff retries.
-      if (r.reason === "server" || r.ok) serverFailed("Download failed: " + r.stderr)
-      else fail("Download failed: " + r.stderr)
+      if (r.reason === "server" || r.ok) serverFailed(why)
+      else fail(why)
       dispatch({ type: "fetchFailed", id: job.id, reason: r.reason })
       return
     }
     serverOk()
-    dispatch({ type: "fetched", id: job.id, path: r.text })
+    dispatch({ type: "fetched", id: job.id, path: path })
   }
 
   // Polled once a minute while rotating so the download gate is current
@@ -707,10 +731,21 @@ Item {
     if (url !== "") Util.execArgv(["xdg-open", url])
   }
 
+  // wl-copy reads the text from stdin: a shared link's URL carries its key,
+  // which must not appear on a command line.
+  property string clipText: ""
+  Process {
+    id: clipProc
+    command: ["wl-copy"]
+    onStarted: { write(root.clipText); stdinEnabled = false; root.clipText = "" }
+  }
+
   function copyPhotoLink(id) {
     var url = Model.photoUrl(settings.serverUrl, assetById(id))
-    if (url === "") return
-    Util.execArgv(["wl-copy", "--", url])
+    if (url === "" || clipProc.running) return
+    clipText = url
+    clipProc.stdinEnabled = true
+    clipProc.running = true
     notify("Link copied")
   }
 
@@ -850,8 +885,8 @@ Item {
       reclaimTimer.restart()
       root.refreshKeyState()
       root.refreshCachedFiles()
-      stateFile.reload()
-      poolFile.reload()
+      root.loadState()
+      root.loadPool()
     }
   }
 
@@ -859,9 +894,23 @@ Item {
   // checkConnection moves `link`, which gates reads.
   onReadyChanged: if (ready) Qt.callLater(function() { root.checkConnection(); root.ensureReady() })
 
+  // Runs once the plugin directory is known (the scripts live there):
+  // makes the state and cache directories ours and private, then reads the
+  // settings. The files lane runs these in order. Deferred from the change
+  // handler: it can fire while the component is still being built, before
+  // the client's own bindings hold the script paths.
+  property bool booted: false
+  onPluginDirChanged: Qt.callLater(function() { root.bootstrap() })
+  function bootstrap() {
+    if (booted || pluginDir === "") return
+    booted = true
+    client.ensureDir(stateDir)
+    client.ensureDir(cacheDir)
+    loadSettings()
+  }
+
   Component.onCompleted: {
-    // Settings, pool metadata and downloaded photos are personal: user-only.
-    Util.execArgv(["bash", "-c", 'mkdir -p "$@" && chmod 700 "$@"', "_", stateDir, cacheDir])
+    bootstrap()
     dispatch({ type: "screensChanged", screens: screenNames })
     readlinkProc.running = true
   }

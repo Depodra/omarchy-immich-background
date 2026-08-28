@@ -9,6 +9,41 @@
 // target stays the short "immich-background" for the command line.
 var PLUGIN_ID = "io.github.depodra.omarchy-immich-background"
 
+// Caps applied on the shell's side of every boundary, independent of the
+// limits the scripts apply to what they emit: bytes a state file or a
+// script's output may hold before it is parsed, items a list may carry,
+// characters a string may keep.
+var LIMITS = {
+  settingsBytes: 1048576,
+  stateBytes: 1048576,
+  poolBytes: 16777216,
+  uiBytes: 65536,
+  albumsBytes: 4194304,
+  peopleBytes: 1048576,
+  tagsBytes: 4194304,
+  ids: 200,
+  links: 50,
+  albums: 2000,
+  people: 1000,
+  tags: 5000,
+  assets: 20000,
+  excluded: 10000,
+  field: 200,
+  text: 512
+}
+
+var UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+var SHARE_HOST_RE = /^https?:\/\/[A-Za-z0-9.\-]+(:[0-9]+)?$/
+var SHARE_KEY_RE = /^[A-Za-z0-9_\-]{1,128}$/
+
+function isUuid(v) { return UUID_RE.test(String(v || "")) }
+
+// A string cut to `max` characters; null and undefined read as "".
+function clip(v, max) {
+  var s = v === undefined || v === null ? "" : String(v)
+  return s.length > max ? s.substring(0, max) : s
+}
+
 var DEFAULTS = {
   serverUrl: "",
   // ---- sources
@@ -146,14 +181,22 @@ function isArray(v) {
   return Object.prototype.toString.call(v) === "[object Array]" || (v && typeof v.length === "number" && typeof v !== "string")
 }
 
-function stringList(v) {
+// Non-empty trimmed strings from `v`: at most maxItems of them, each cut
+// to maxLen characters. Anything that is not an array yields [].
+function stringList(v, maxItems, maxLen) {
   var out = []
   if (!isArray(v)) return out
-  for (var i = 0; i < v.length; i++) {
-    var s = String(v[i] || "").trim()
+  var items = maxItems === undefined ? LIMITS.excluded : maxItems
+  var len = maxLen === undefined ? LIMITS.text : maxLen
+  for (var i = 0; i < v.length && out.length < items; i++) {
+    var s = clip(v[i], len).trim()
     if (s !== "") out.push(s)
   }
   return out
+}
+
+function uuidList(v, maxItems) {
+  return stringList(v, maxItems, 64).filter(isUuid)
 }
 
 function clampInt(v, fallback, min, max) {
@@ -185,13 +228,13 @@ function normalize(raw) {
   var src = raw || {}
   var d = DEFAULTS
   return {
-    serverUrl: String(src.serverUrl || "").trim().replace(/\/+$/, ""),
-    albumIds: stringList(src.albumIds),
+    serverUrl: clip(src.serverUrl, LIMITS.text).trim().replace(/\/+$/, ""),
+    albumIds: uuidList(src.albumIds, LIMITS.ids),
     includeFavorites: bool(src.includeFavorites, d.includeFavorites),
     notInAlbum: bool(src.notInAlbum, d.notInAlbum),
-    sharedLinks: stringList(src.sharedLinks).filter(function(u) { return parseSharedLink(u) !== null }),
-    personIds: stringList(src.personIds),
-    tagIds: stringList(src.tagIds),
+    sharedLinks: stringList(src.sharedLinks, LIMITS.links).filter(function(u) { return parseSharedLink(u) !== null }),
+    personIds: uuidList(src.personIds, LIMITS.ids),
+    tagIds: uuidList(src.tagIds, LIMITS.ids),
     minRating: clampInt(src.minRating, d.minRating, 0, 5),
     takenAfter: dateString(src.takenAfter),
     takenBefore: dateString(src.takenBefore),
@@ -215,7 +258,92 @@ function normalize(raw) {
     cacheKeep: clampInt(src.cacheKeep, d.cacheKeep, 5, 500),
     poolRefreshHours: clampInt(src.poolRefreshHours, d.poolRefreshHours, 1, 720),
     insecureTls: bool(src.insecureTls, d.insecureTls),
-    caCertPath: String(src.caCertPath || "").trim()
+    caCertPath: clip(src.caCertPath, 1024).trim()
+  }
+}
+
+// ---- what comes back from the scripts, reduced to the shape the plugin
+// uses: known fields only, ids that are UUIDs, strings cut, lists capped.
+// The scripts already emit no more than this; these are the shell's own
+// checks, so a script's output is never trusted for its shape or size.
+
+function finiteInt(v, fallback) {
+  var n = parseInt(String(v), 10)
+  return isFinite(n) ? n : fallback
+}
+
+// An album, person or tag list: [{id, name, count, shared}].
+function sanitizeList(raw, maxItems) {
+  var out = []
+  if (!isArray(raw)) return out
+  for (var i = 0; i < raw.length && out.length < maxItems; i++) {
+    var item = raw[i]
+    if (!item || typeof item !== "object" || !isUuid(item.id)) continue
+    out.push({
+      id: String(item.id),
+      name: clip(item.name, LIMITS.field),
+      count: Math.max(0, finiteInt(item.count, 0)),
+      shared: item.shared === true
+    })
+  }
+  return out
+}
+
+// One pool asset, or null when it is not one.
+function sanitizeAsset(raw) {
+  if (!raw || typeof raw !== "object" || !isUuid(raw.id)) return null
+  var asset = {
+    id: String(raw.id),
+    w: Math.max(0, finiteInt(raw.w, 0)),
+    h: Math.max(0, finiteInt(raw.h, 0)),
+    taken: clip(raw.taken, 64),
+    city: clip(raw.city, LIMITS.field),
+    country: clip(raw.country, LIMITS.field),
+    name: clip(raw.name, LIMITS.field),
+    album: clip(raw.album, LIMITS.field)
+  }
+  if (SHARE_HOST_RE.test(String(raw.shareUrl || "")) && SHARE_KEY_RE.test(String(raw.shareKey || ""))) {
+    asset.shareUrl = String(raw.shareUrl)
+    asset.shareKey = String(raw.shareKey)
+  }
+  return asset
+}
+
+// pool.json as read from disk: { fetchedAt, filterKey, assets } or null.
+function sanitizePool(raw) {
+  if (!raw || typeof raw !== "object" || !isArray(raw.assets)) return null
+  var assets = []
+  for (var i = 0; i < raw.assets.length && assets.length < LIMITS.assets; i++) {
+    var a = sanitizeAsset(raw.assets[i])
+    if (a) assets.push(a)
+  }
+  return {
+    fetchedAt: Math.max(0, finiteInt(raw.fetchedAt, 0)),
+    filterKey: clip(raw.filterKey, 65536),
+    assets: assets
+  }
+}
+
+// The permission map: only the ids the plugin knows, each true/false/null.
+function sanitizePermissions(raw) {
+  if (!raw || typeof raw !== "object") return null
+  var out = {}
+  for (var i = 0; i < PERMISSIONS.length; i++) {
+    var v = raw[PERMISSIONS[i].id]
+    out[PERMISSIONS[i].id] = v === true ? true : v === false ? false : null
+  }
+  return out
+}
+
+// The connection check: { ok, version, name, email, error }.
+function sanitizeCheck(raw) {
+  if (!raw || typeof raw !== "object") return null
+  return {
+    ok: raw.ok === true,
+    version: clip(raw.version, 32),
+    name: clip(raw.name, LIMITS.field),
+    email: clip(raw.email, LIMITS.field),
+    error: clip(raw.error, LIMITS.text)
   }
 }
 
@@ -492,8 +620,10 @@ function fileName(path) {
 
 function assetIdFromPath(path) {
   var name = fileName(path)
-  var m = /^([0-9a-fA-F-]{36})\./.exec(name)
-  return m ? m[1] : ""
+  var dot = name.indexOf(".")
+  if (dot === -1) return ""
+  var id = name.substring(0, dot)
+  return isUuid(id) ? id : ""
 }
 
 // Tolerant JSON read for the plugin's own state files.

@@ -29,7 +29,7 @@ test("transitions", () => {
 })
 
 test("queries: hasKey, keyChecked, ready", () => {
-  const s = Model.normalize({ serverUrl: "https://x", albumIds: ["a"] })
+  const s = Model.normalize({ serverUrl: "https://x", albumIds: ["a0000000-0000-4000-8000-00000000000a"] })
   assert.equal(Link.hasKey(Link.initial()), false)
   assert.equal(Link.keyChecked(Link.initial()), false)
   assert.equal(Link.hasKey(at("no-key")), false)
@@ -42,7 +42,7 @@ test("queries: hasKey, keyChecked, ready", () => {
 })
 
 // The status ladder: each row is the highest-priority condition present.
-const base = { serverUrl: "https://x", albumIds: ["a"], intervalMinutes: 30 }
+const base = { serverUrl: "https://x", albumIds: ["a0000000-0000-4000-8000-00000000000a"], intervalMinutes: 30 }
 const args = (link, settings, o = {}) => [link, Model.normalize(Object.assign({}, base, settings)),
   { onBattery: o.onBattery === true }, { metered: o.metered === true }, o.paused === true,
   { size: o.size === undefined ? 12 : o.size, loaded: o.loaded !== false, indexing: o.indexing === true }]

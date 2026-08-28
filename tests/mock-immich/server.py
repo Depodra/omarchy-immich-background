@@ -14,7 +14,7 @@ MOCK_META=<json file> overrides per-asset fields — {"<file>": {"city": …,
 "country": …, "taken": …, "name": …}} keyed by the image file stem, plus an
 optional "account" name — so captions match real photos dropped into ./img.
 """
-import json, os, subprocess, sys, struct, zlib
+import json, os, subprocess, sys, struct, time, zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -42,6 +42,18 @@ ANYKEY = os.environ.get("MOCK_ANYKEY", "") != ""
 # MOCK_REDIRECT=1: /api/albums answers 302 to /api/albums-moved, which serves
 # the list. The client must NOT follow it (it would forward the key).
 REDIRECT = os.environ.get("MOCK_REDIRECT", "") != ""
+# MOCK_VERSION_REDIRECT=1: the unauthenticated /api/server/version probe
+# answers 302 to another host. The client must report it, not follow it.
+VERSION_REDIRECT = os.environ.get("MOCK_VERSION_REDIRECT", "") != ""
+# MOCK_HUGE=<bytes>: /api/albums streams a chunked (no Content-Length) JSON
+# array of about that many bytes, to exercise the response-size cap.
+HUGE = int(os.environ.get("MOCK_HUGE", "0") or 0)
+# MOCK_ALBUMS=<n>: /api/albums lists n generated albums, to exercise the
+# list cap.
+MANY_ALBUMS = int(os.environ.get("MOCK_ALBUMS", "0") or 0)
+# MOCK_SLOW=<seconds>: /api/albums and image downloads wait that long before
+# answering, so a test can look at process command lines mid-request.
+SLOW = float(os.environ.get("MOCK_SLOW", "0") or 0)
 META = json.load(open(os.environ["MOCK_META"])) if os.environ.get("MOCK_META") else {}
 COLORS = ["tomato", "steelblue", "seagreen", "goldenrod", "slateblue", "darkorange", "orchid"]
 
@@ -82,13 +94,17 @@ class H(BaseHTTPRequestHandler):
     return False
   def do_GET(self):
     p = urlparse(self.path).path
-    if p == "/api/server/version": return self.send_json({"major": 3, "minor": 1, "patch": 0})
+    if p == "/api/server/version":
+      if VERSION_REDIRECT:
+        self.send_response(302); self.send_header("Location", "https://photos.example.invalid/api/server/version"); self.send_header("Content-Length", "0"); self.end_headers(); return
+      return self.send_json({"major": 3, "minor": 1, "patch": 0})
     if p == "/api/shared-links/me":
       if not self.auth(allow_share=True): return
       return self.send_json({"id": "s", "type": "ALBUM", "key": SHARE, "album": {"id": ALBUMS["b"][0], "albumName": "Wallpapers", "assets": [dto(a) for a in ASSETS if a[5] == "b"]}, "assets": []})
     if p.startswith("/api/assets/") and (p.endswith("/thumbnail") or p.endswith("/original")):
       if not self.auth(allow_share=True): return
       if self.denied("asset.download" if p.endswith("/original") else "asset.view"): return
+      if SLOW: time.sleep(SLOW)
       aid = p.split("/")[3]
       for a in ASSETS:
         if a[0] == aid:
@@ -104,8 +120,24 @@ class H(BaseHTTPRequestHandler):
     if p == "/api/people" and self.denied("person.read"): return
     if p == "/api/tags" and self.denied("tag.read"): return
     if p == "/api/users/me": return self.send_json({"name": META.get("account", "Mock User"), "email": "mock@example.com"})
+    if p == "/api/albums" and SLOW: time.sleep(SLOW)
     if p == "/api/albums" and REDIRECT:
       self.send_response(302); self.send_header("Location", "/api/albums-moved"); self.send_header("Content-Length", "0"); self.end_headers(); return
+    if p == "/api/albums" and HUGE:
+      self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
+      item = json.dumps({"id": ALBUMS["a"][0], "albumName": "x" * 1000, "assetCount": 1, "shared": False}).encode()
+      sent, first = 0, True
+      try:
+        self.wfile.write(b"1\r\n[\r\n")
+        while sent < HUGE:
+          blk = (b"" if first else b",") + item; first = False
+          self.wfile.write(b"%x\r\n%s\r\n" % (len(blk), blk)); sent += len(blk)
+        self.wfile.write(b"1\r\n]\r\n0\r\n\r\n")
+      except (BrokenPipeError, ConnectionResetError):
+        pass
+      return
+    if p == "/api/albums" and MANY_ALBUMS:
+      return self.send_json([{"id": U % (1000 + i, i), "albumName": "Album %05d" % i, "assetCount": 1, "shared": False} for i in range(MANY_ALBUMS)])
     if p in ("/api/albums", "/api/albums-moved"): return self.send_json([{"id": i, "albumName": n, "assetCount": sum(1 for a in ASSETS if a[5] == k), "shared": k == "b"} for k, (i, n) in ALBUMS.items()])
     if p == "/api/people": return self.send_json({"total": 2, "hidden": 0, "people": [{"id": i, "name": n} for i, n in PEOPLE.values()]})
     if p == "/api/tags": return self.send_json([{"id": i, "value": n, "name": n} for i, n in TAGS.values()])

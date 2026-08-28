@@ -249,9 +249,11 @@ function ensureShowing(ctx) {
 // ------------------------------------------------------------ handlers
 
 var HANDLERS = {
+  // state.json as read from disk, cut to what the engine keeps anyway: the
+  // newest HISTORY_MAX ids and at most LIMITS.excluded exclusions.
   stateLoaded: function(ctx, e) {
-    ctx.s.history = Model.stringList(e.history)
-    ctx.s.excluded = Model.stringList(e.excluded)
+    ctx.s.history = Model.stringList(e.history, Model.LIMITS.excluded, 64).slice(-HISTORY_MAX)
+    ctx.s.excluded = Model.stringList(e.excluded, Model.LIMITS.excluded, 64)
   },
 
   poolLoaded: function(ctx, e) {

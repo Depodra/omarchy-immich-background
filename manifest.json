@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.depodra.omarchy-immich-background",
   "name": "Immich Background",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "author": "Shawn McEwan",
   "license": "MIT",
   "description": "Rotates the desktop background through photos from your Immich server: albums, favourites, loose photos and shared links, narrowed by people, tags, rating, date or orientation. Crossfade, slide, wipe or zoom between them, one photo per screen if you like, with an optional photo-details overlay, a laptop-friendly power profile and an offline cache.",

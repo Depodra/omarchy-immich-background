@@ -5,8 +5,8 @@ const assert = require("node:assert/strict")
 const m = require("./load-qml-js.js").load("Model.js")
 
 test("normalize clamps, trims and falls back", () => {
-  const s = m.normalize({ serverUrl: "https://x/", albumIds: ["a", " b "], intervalMinutes: "5", transition: "nope", landscapeOnly: "false", takenAfter: "bad", minRating: 9 })
-  assert.deepEqual(s.albumIds, ["a", "b"]); assert.equal(s.serverUrl, "https://x")
+  const s = m.normalize({ serverUrl: "https://x/", albumIds: ["a0000000-0000-4000-8000-00000000000a", " b0000000-0000-4000-8000-00000000000b ", "not-a-uuid"], intervalMinutes: "5", transition: "nope", landscapeOnly: "false", takenAfter: "bad", minRating: 9 })
+  assert.deepEqual(s.albumIds, ["a0000000-0000-4000-8000-00000000000a", "b0000000-0000-4000-8000-00000000000b"]); assert.equal(s.serverUrl, "https://x")
   assert.equal(s.intervalMinutes, 5); assert.equal(s.transition, "fade"); assert.equal(s.landscapeOnly, false)
   assert.equal(s.takenAfter, ""); assert.equal(s.minRating, 5)
   assert.equal("openSections" in m.normalize({ openSections: ["server"] }), false, "panel layout is not a setting")
@@ -22,7 +22,7 @@ test("pickIds avoids history until exhausted, honours excluded and order", () =>
 })
 
 test("poolStale, intervalMs, parseSharedLink, configured, backoffMs, caption", () => {
-  const s = m.normalize({ serverUrl: "https://x", albumIds: ["a"], intervalMinutes: 10, onBattery: "slow" })
+  const s = m.normalize({ serverUrl: "https://x", albumIds: ["a0000000-0000-4000-8000-00000000000a"], intervalMinutes: 10, onBattery: "slow" })
   assert.equal(m.poolStale(null, s, 0), true)
   assert.equal(m.poolStale({ fetchedAt: 100, filterKey: m.poolKey(s), assets: [] }, s, 200), false)
   assert.equal(m.poolStale({ fetchedAt: 100, filterKey: "other", assets: [] }, s, 200), true)
@@ -49,6 +49,54 @@ test("overlayLines: place · date, file name, album; nothing for missing assets"
 test("needsServer: shared links alone need no key, anything else does", () => {
   assert.equal(m.needsServer(m.normalize({ sharedLinks: ["https://p/share/k"] })), false)
   assert.equal(m.needsServer(m.normalize({ serverUrl: "https://x", sharedLinks: ["https://p/share/k"] })), false)
-  assert.equal(m.needsServer(m.normalize({ serverUrl: "https://x", albumIds: ["a"] })), true)
+  assert.equal(m.needsServer(m.normalize({ serverUrl: "https://x", albumIds: ["a0000000-0000-4000-8000-00000000000a"] })), true)
   assert.equal(m.needsServer(m.normalize({ minRating: 3 })), true)
+})
+
+const UA = "a0000000-0000-4000-8000-00000000000a"
+test("normalize caps every list and string it keeps", () => {
+  const many = Array.from({ length: 500 }, (_, i) => "c0000000-0000-4000-8000-" + String(i).padStart(12, "0"))
+  const s = m.normalize({ albumIds: many, personIds: many, tagIds: ["x", UA], sharedLinks: Array(80).fill("https://p/share/k"), serverUrl: "https://" + "h".repeat(2000), caCertPath: "/" + "c".repeat(5000) })
+  assert.equal(s.albumIds.length, m.LIMITS.ids); assert.equal(s.personIds.length, m.LIMITS.ids)
+  assert.deepEqual(s.tagIds, [UA], "ids that are not UUIDs are dropped")
+  assert.equal(s.sharedLinks.length, m.LIMITS.links)
+  assert.equal(s.serverUrl.length, m.LIMITS.text); assert.equal(s.caCertPath.length, 1024)
+  assert.deepEqual(m.stringList(["a", "", " b ", 3, null], 2), ["a", "b"])
+  assert.equal(m.stringList(["x".repeat(20)], 5, 4)[0], "xxxx")
+  assert.deepEqual(m.stringList("not a list"), [])
+})
+
+test("sanitizePool keeps known fields, UUID ids, cut strings and the asset cap", () => {
+  const raw = { fetchedAt: "123", filterKey: "k", assets: [
+    { id: UA, w: "1920", h: 1080, taken: "2025-01-01", city: "x".repeat(500), name: "n", album: "al", shareUrl: "https://p.example.com:8443", shareKey: "AbC_1", extra: "dropped" },
+    { id: "not-a-uuid", w: 1, h: 1 },
+    "junk", null,
+    { id: UA.replace("a0", "b0"), shareUrl: "javascript:alert(1)", shareKey: "AbC" },
+    { id: UA.replace("a0", "c0"), shareUrl: "https://p", shareKey: "bad key" }
+  ] }
+  const p = m.sanitizePool(raw)
+  assert.equal(p.fetchedAt, 123); assert.equal(p.filterKey, "k"); assert.equal(p.assets.length, 3)
+  assert.deepEqual(Object.keys(p.assets[0]).sort(), ["album", "city", "country", "h", "id", "name", "shareKey", "shareUrl", "taken", "w"])
+  assert.equal(p.assets[0].w, 1920); assert.equal(p.assets[0].city.length, m.LIMITS.field)
+  assert.equal(p.assets[1].shareUrl, undefined, "a share url that is not http(s) host is dropped with its key")
+  assert.equal(p.assets[2].shareKey, undefined, "a malformed share key is dropped")
+  assert.equal(m.sanitizePool({ assets: "nope" }), null); assert.equal(m.sanitizePool(null), null)
+  const big = { assets: Array.from({ length: m.LIMITS.assets + 5 }, () => ({ id: UA })) }
+  assert.equal(m.sanitizePool(big).assets.length, m.LIMITS.assets)
+})
+
+test("sanitizeList, sanitizePermissions, sanitizeCheck, assetIdFromPath", () => {
+  const list = m.sanitizeList([{ id: UA, name: "A", count: "3", shared: 1 }, { id: "x", name: "B" }, { id: UA, name: "C" }, 7], 2)
+  assert.deepEqual(list, [{ id: UA, name: "A", count: 3, shared: false }, { id: UA, name: "C", count: 0, shared: false }])
+  assert.deepEqual(m.sanitizeList({ not: "a list" }, 5), [])
+  const perms = m.sanitizePermissions({ "album.read": true, "asset.read": "yes", "tag.read": false, "bogus": true })
+  assert.deepEqual(Object.keys(perms), m.PERMISSIONS.map(p => p.id))
+  assert.equal(perms["album.read"], true); assert.equal(perms["asset.read"], null); assert.equal(perms["tag.read"], false); assert.equal("bogus" in perms, false)
+  assert.equal(m.sanitizePermissions("x"), null)
+  const c = m.sanitizeCheck({ ok: true, version: "3.1.0" + "9".repeat(100), name: 5, error: null })
+  assert.equal(c.ok, true); assert.equal(c.version.length, 32); assert.equal(c.name, "5"); assert.equal(c.error, "")
+  assert.equal(m.sanitizeCheck({ ok: "true" }).ok, false)
+  assert.equal(m.assetIdFromPath("/c/" + UA + ".jpg"), UA)
+  assert.equal(m.assetIdFromPath("/c/" + "0".repeat(36) + "-.jpg"), "", "36 chars is not enough, it must be a UUID")
+  assert.equal(m.assetIdFromPath("/c/x.jpg"), "")
 })

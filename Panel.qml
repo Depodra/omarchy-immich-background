@@ -53,7 +53,7 @@ Panel {
     && !/^http:\/\/(localhost|127\.[0-9.]+|\[::1\])(:|\/|$)/i.test(cfg.serverUrl)
 
   // Sections remember whether they were left open, in ui.json.
-  UiState { id: ui }
+  UiState { id: ui; service: root.service }
 
   function openFromHotkey() { open() }
 

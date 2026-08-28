@@ -67,20 +67,51 @@ theme, and is built to sit quietly on a laptop battery.
   `background` IPC contract as the stock renderer and keeps Omarchy's
   current-background symlink pointing at what is on screen. A theme change
   simply gets a fresh photo.
+- Self-signed servers are supported (CA file or skip verification); the panel
+  warns when a server is reached over plain http.
+
+**Boundaries**
 - The API key lives in your login keyring via `secret-tool`, never in a config
-  file, never on a command line. Authenticated requests never follow
-  redirects, so a redirecting server cannot be handed the key. Self-signed
-  servers are supported (CA file or skip verification); the panel warns when
-  a server is reached over plain http.
-- Downloaded photos and the photo index are kept user-only (mode 700 / 600),
-  and only JPEG, PNG, WebP, GIF and BMP downloads are accepted.
+  file. It reaches `curl` as a config document on stdin — never a command
+  line, never the environment, never a file — and the shell process itself
+  only ever asks *whether* a key is stored.
+- Shared-link keys travel the same way: the filters that index a link and the
+  credentials that download from it go to `immich.sh` on stdin, the settings
+  file that holds them is written through stdin, and *Copy link* hands the
+  URL to `wl-copy` on stdin. The one deliberate exception is *Open in
+  Immich*, which passes the link to `xdg-open` — the browser has to receive
+  it, as it would from any other app.
+- No request follows a redirect: `curl` forwards custom headers such as
+  `x-api-key` across hosts, so a redirecting server could otherwise be handed
+  the key. The unauthenticated version probe does not follow one either; it
+  reports the address the server wanted so you can enter that instead.
+- Every response is capped — 16 MiB per API call, 256 MiB per image, and
+  `--max-filesize` aborts a transfer the moment it passes the limit, with or
+  without a `Content-Length`. Every list is cut (2000 albums, 1000 people,
+  5000 tags, 20000 photos) and every string field to 200 characters before it
+  leaves the script. The shell then applies its own, independent caps to what
+  it receives, kills a script that exceeds them before anything is parsed, and
+  holds at most 32 waiting calls per lane.
+- The plugin's own files (`settings.json`, `state.json`, `pool.json`,
+  `ui.json`, the key fallback) are only read and written through
+  `scripts/state.py`: the directory and the file are checked on the
+  descriptors then used — owned by you, private, a regular file, never a
+  symlink, at most the file's byte cap — and a write is an `O_EXCL` temp file
+  renamed over the name, so a symlink planted there is replaced, never
+  written through.
+- Downloaded photos and the photo index are user-only (mode 700 / 600); only
+  JPEG, PNG, WebP, GIF and BMP downloads are accepted; asset ids must be
+  UUIDs; and a file name a script hands back is used only if it lies in the
+  cache and names the asset that was asked for.
+- Server-supplied strings render as plain text everywhere: the overlay, the
+  panel and notifications.
 
 ## Requirements
 
 - Omarchy 4 or newer (Quickshell shell).
 - Immich **3.1 or newer**.
-- `curl`, `jq`, `file`, `secret-tool`, `wl-copy`, `xdg-open` — all shipped
-  with Omarchy.
+- `curl`, `jq`, `file`, `secret-tool`, `wl-copy`, `xdg-open` and `python3`
+  (for `scripts/state.py`) — all part of Omarchy's base install.
 
 ## Install
 
@@ -177,11 +208,14 @@ Engine.js        the photo pipeline as a pure reducer: step(state, event) -> { s
 Link.js          the server link as one value { phase, since, failures, detail }; gates() and the status line
 Scheduler.js     when the next change happens: step(state, event, ctx) -> { state, action }
                  (interval, defer while hidden, wake/unlock)
-ImmichClient.qml the only caller of the scripts: two serialised lanes, one result shape
+ImmichClient.qml the only caller of the scripts: three serialised lanes (query, transfer, files),
+                 one result shape; payloads on stdin, capped collectors, a capped queue
 Wallpaper.qml    one layer-shell surface per screen; owns the two-photo crossover
 Photo.qml        one photo: crop, or fit over a soft backdrop; Ken Burns
-Model.js         pure helpers: settings schema, picking, option tables, summaries
-scripts/         curl + jq client for the Immich API; keyring wrapper
+Model.js         pure helpers: settings schema, picking, option tables, summaries, the caps
+                 and the sanitisers for everything that comes back from a script
+scripts/         immich.sh: curl + jq client for the Immich API · secret.sh: keyring wrapper ·
+                 state.py: descriptor-checked reads and symlink-safe atomic writes of the state files
 tests/           mock Immich server + script runner; node:test suites for Model, Engine, Link and Scheduler
 CONTEXT.md       the vocabulary (pool, target, fetch job, gates, lane, …)
 ```
@@ -222,9 +256,13 @@ quickshell log -p /usr/share/omarchy/shell -t 100
 ```
 
 `tests/mock-immich/server.py` is a small Immich 3.1 stand-in (API key
-`test-key-123`, shared link key `SHARE123`) that generates its own test images;
-`tests/run.sh` drives `scripts/immich.sh` through every source, filter and
-download path against it, then runs the node suites. `node --test tests/*.test.js`
+`test-key-123`, shared link key `SHARE123`) that generates its own test images
+and can misbehave on request (redirects, an oversized or over-long album
+list, slow answers); `tests/run.sh` drives `scripts/immich.sh` through every
+source, filter and download path against it, checks the boundaries above
+(redirect refusal, response and list caps, credentials absent from every
+command line mid-request, every `state.py` refusal), then runs the node
+suites. `node --test tests/*.test.js`
 runs just those: `engine.test.js` replays scenarios (metered, failed download,
 per-monitor, decode failure, exclude…) against the reducer and asserts the
 commands it returns, with no compositor or server involved.
