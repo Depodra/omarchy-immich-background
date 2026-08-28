@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Developer install: validate the plugin, copy it into the Omarchy plugin
-# directory and enable it. End users should prefer
+# Developer sync: validate the working copy, copy it into the Omarchy plugin
+# directory and enable it, so edits can be tried in the live shell. End users
+# should use
 #   omarchy plugin add https://github.com/Depodra/omarchy-immich-background.git --enable
 #
-#   ./install.sh            copy + enable
-#   ./install.sh --check    run the node suites and the script tests only
+#   scripts/dev-sync.sh            copy + enable
+#   scripts/dev-sync.sh --check    run the node suites and the script tests only
 set -euo pipefail
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 plugin_id="io.github.depodra.omarchy-immich-background"
 target="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/$plugin_id"
 

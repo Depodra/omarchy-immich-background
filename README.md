@@ -206,11 +206,11 @@ CONTEXT.md       the vocabulary (pool, target, fetch job, gates, lane, …)
 
 ## Development
 
+Check out the repository, then from its root:
+
 ```bash
-git clone https://github.com/Depodra/omarchy-immich-background.git
-cd omarchy-immich-background
-./install.sh --check  # Model.js smoke test + script tests against the mock server
-./install.sh          # validates, copies into ~/.config/omarchy/plugins, enables
+scripts/dev-sync.sh --check  # node suites + script tests against the mock server
+scripts/dev-sync.sh          # validates, copies the working copy into ~/.config/omarchy/plugins, enables
 ```
 
 The shell hot-reloads plugin code on save when the plugin lives directly under
