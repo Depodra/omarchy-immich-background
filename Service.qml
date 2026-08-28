@@ -427,6 +427,32 @@ Item {
   function formatDate(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) }
   readonly property string currentUrl: Model.photoUrl(settings.serverUrl, currentAsset)
 
+  // What is on screen, one entry per target that holds a pool photo:
+  // [{ screen, path, id, asset, caption, name, url }]. `screen` is "" when
+  // every screen shows the same photo. The panel draws one card each.
+  readonly property var showing: {
+    var out = []
+    var targets = engine.targets
+    for (var i = 0; i < targets.length; i++) {
+      var t = targets[i]
+      var a = Engine.assignmentFor(engine, t === "*" ? (screenNames[0] || "") : t)
+      if (!a || !a.id) continue
+      var asset = pool ? Model.findAsset(pool.assets, String(a.id)) : null
+      out.push({ screen: t === "*" ? "" : t, path: String(a.path), id: String(a.id), asset: asset,
+        caption: Model.caption(asset, formatDate), name: asset ? String(asset.name || "") : "",
+        url: Model.photoUrl(settings.serverUrl, asset) })
+    }
+    // Every screen on the same photo (after a restore, before the first
+    // per-screen change) is one card, not one per screen.
+    if (out.length > 1 && out.every(function(e) { return e.id === out[0].id })) {
+      out[0].screen = ""
+      return [out[0]]
+    }
+    return out
+  }
+
+  function assetById(id) { return pool ? Model.findAsset(pool.assets, String(id)) : null }
+
   function currentIds() { return Engine.currentIds(engine) }
 
   // The pool asset behind a cached file path, or null for an external
@@ -669,23 +695,30 @@ Item {
 
   // ---- actions on the photo currently on screen (primary target)
 
-  function openCurrent() {
-    if (currentUrl !== "") Util.execArgv(["xdg-open", currentUrl])
+  // Per photo, by asset id: the panel's cards call these for the photo on
+  // each screen. The *Current* forms act on the primary screen's photo and
+  // back the keyboard and IPC verbs.
+  function openPhoto(id) {
+    var url = Model.photoUrl(settings.serverUrl, assetById(id))
+    if (url !== "") Util.execArgv(["xdg-open", url])
   }
 
-  function copyCurrentLink() {
-    if (currentUrl === "") return
-    Util.execArgv(["wl-copy", "--", currentUrl])
+  function copyPhotoLink(id) {
+    var url = Model.photoUrl(settings.serverUrl, assetById(id))
+    if (url === "") return
+    Util.execArgv(["wl-copy", "--", url])
     notify("Link copied")
   }
 
-  // "Never show again" for the photo the panel calls "Now showing": the
-  // primary target's. Under per-monitor the other screens keep theirs.
-  function excludeCurrent() {
-    if (currentAssetId === "") return
-    dispatch({ type: "exclude", ids: [currentAssetId] })
+  function excludePhoto(id) {
+    if (!id) return
+    dispatch({ type: "exclude", ids: [String(id)] })
     schedule({ type: "reschedule" })
   }
+
+  function openCurrent() { openPhoto(currentAssetId) }
+  function copyCurrentLink() { copyPhotoLink(currentAssetId) }
+  function excludeCurrent() { excludePhoto(currentAssetId) }
 
   function clearExcluded() {
     dispatch({ type: "clearExcluded" })

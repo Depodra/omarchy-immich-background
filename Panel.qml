@@ -141,6 +141,81 @@ Panel {
     foreground: root.foreground
   }
 
+  // One photo on screen: thumbnail, screen name, caption, and the actions
+  // that apply to that photo. Side-by-side when it is the only card,
+  // stacked (thumbnail on top) when there is one per screen.
+  component ShowingCard: Column {
+    id: card
+    property var entry: ({})
+    property bool stacked: false
+    spacing: Style.space(6)
+
+    Grid {
+      width: parent.width
+      columns: card.stacked ? 1 : 2
+      spacing: Style.space(10)
+
+      Rectangle {
+        width: card.stacked ? card.width : Style.space(120)
+        height: card.stacked ? Math.round(card.width * 0.5625) : Style.space(68)
+        color: "transparent"
+        border.width: Style.normalBorderWidth
+        border.color: Style.normalBorderColor
+        radius: Style.cornerRadius
+        clip: true
+        Image {
+          anchors.fill: parent
+          anchors.margins: 1
+          source: card.entry.path ? Util.fileUrl(card.entry.path) : ""
+          sourceSize: Qt.size(480, 270)
+          fillMode: Image.PreserveAspectCrop
+          asynchronous: true
+          cache: false
+        }
+        Rectangle {
+          visible: card.entry.screen !== ""
+          anchors.left: parent.left
+          anchors.top: parent.top
+          anchors.margins: Style.space(6)
+          width: screenLabel.implicitWidth + Style.space(10)
+          height: screenLabel.implicitHeight + Style.space(4)
+          radius: Style.cornerRadius
+          color: Qt.rgba(0, 0, 0, 0.55)
+          Text {
+            id: screenLabel
+            anchors.centerIn: parent
+            text: card.entry.screen || ""
+            color: "white"
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+        }
+      }
+
+      Column {
+        width: card.stacked ? card.width : card.width - Style.space(130)
+        spacing: Style.space(4)
+        Text {
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: card.entry.caption || card.entry.id || ""
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+        }
+        Caption { text: card.entry.name || "" }
+      }
+    }
+
+    Flow {
+      width: parent.width
+      spacing: Style.space(6)
+      Action { text: card.stacked ? "Open" : "Open in Immich…"; enabled: card.entry.url !== ""; tooltipText: "Open in Immich"; onClicked: root.service.openPhoto(card.entry.id) }
+      Action { text: card.stacked ? "Copy" : "Copy link"; enabled: card.entry.url !== ""; tooltipText: "Copy link"; onClicked: root.service.copyPhotoLink(card.entry.id) }
+      Button { text: card.stacked ? "Never" : "Never show again"; foreground: root.urgent; tooltipText: "Never show this photo again"; onClicked: root.service.excludePhoto(card.entry.id) }
+    }
+  }
+
   // A collapsible group of settings. The header row shows a one-line summary
   // while collapsed; the body animates its height the way the network
   // panel's band pills do. `forced` keeps a section open when it needs
@@ -334,64 +409,29 @@ Panel {
             }
           }
 
-          // ---- now showing
+          // ---- now showing: one card per screen that has its own photo
           Column {
-            visible: root.service && root.service.currentAssetId !== ""
+            visible: root.service && root.service.showing.length > 0
             width: parent.width
             spacing: Style.space(8)
 
             SectionHeader { text: "Now showing" }
 
-            Row {
-              width: parent.width
-              spacing: Style.space(10)
-
-              Rectangle {
-                width: Style.space(120)
-                height: Style.space(68)
-                color: "transparent"
-                border.width: Style.normalBorderWidth
-                border.color: Style.normalBorderColor
-                radius: Style.cornerRadius
-                clip: true
-                Image {
-                  anchors.fill: parent
-                  anchors.margins: 1
-                  source: root.service && root.service.currentPath !== "" ? Util.fileUrl(root.service.currentPath) : ""
-                  sourceSize: Qt.size(240, 136)
-                  fillMode: Image.PreserveAspectCrop
-                  asynchronous: true
-                  cache: false
-                }
-              }
-
-              Column {
-                width: parent.width - Style.space(130)
-                spacing: Style.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                Text {
-                  width: parent.width
-                  wrapMode: Text.WordWrap
-                  text: root.service ? (root.service.currentCaption || root.service.currentAssetId) : ""
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                }
-                Caption {
-                  text: root.service && root.service.currentAsset ? String(root.service.currentAsset.name || "")
-                    + (root.cfg.perMonitor && root.service.screenNames.length > 1 ? " · one photo per screen" : "") : ""
-                }
-              }
-            }
-
             Flow {
+              id: cards
               width: parent.width
-              spacing: Style.space(6)
-              Action { text: "Next"; onClicked: root.service.showNext() }
-              Action { text: "Open in Immich…"; enabled: root.service && root.service.currentUrl !== ""; onClicked: root.service.openCurrent() }
-              Action { text: "Copy link"; enabled: root.service && root.service.currentUrl !== ""; onClicked: root.service.copyCurrentLink() }
-              Button { text: "Never show again"; foreground: root.urgent; onClicked: root.service.excludeCurrent() }
+              spacing: Style.space(8)
+              readonly property var list: root.service ? root.service.showing : []
+              readonly property bool split: list.length > 1
+              readonly property real cardWidth: split ? Math.floor((width - spacing) / 2) : width
+
+              Repeater {
+                model: cards.list
+                ShowingCard { required property var modelData; entry: modelData; width: cards.cardWidth; stacked: cards.split }
+              }
             }
+
+            Action { text: "Next"; onClicked: root.service.showNext() }
           }
 
           // ---- connection

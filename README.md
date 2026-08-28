@@ -36,7 +36,9 @@ theme, and is built to sit quietly on a laptop battery.
 - **Notify on change** with where and when the photo was taken, off by default.
 - **Photo details on the background** — where and when it was taken, the
   file name and the album, in a corner of the desktop; off by default.
-- **Now showing** in the panel: thumbnail, caption, *Open in Immich*, *Copy link*.
+- **Now showing** in the panel: thumbnail, caption, *Open in Immich*, *Copy
+  link* and *Never show again* — one card per screen when each has its own
+  photo.
 - A panel that folds: every section collapses to a one-line summary and
   remembers how you left it.
 
@@ -114,7 +116,7 @@ The first photo appears as soon as a source is chosen.
 | Pause / resume | right-click the bar icon, `p` in the panel, or `omarchy-shell immich-background toggle` (also `pause` · `resume`) |
 | Open this photo in Immich | `o` in the panel, or `omarchy-shell immich-background open` |
 | Copy its link | *Copy link* in the panel, or `omarchy-shell immich-background copy` |
-| Never show this photo again | *Never show again*, or `omarchy-shell immich-background exclude` — the photo under *Now showing* (the first screen's, when each screen has its own) |
+| Never show this photo again | *Never show again* on its card, or `omarchy-shell immich-background exclude` (the first screen's photo) |
 | Theme switcher | right double-click the desktop |
 | Omarchy's own background picker | middle double-click the desktop |
 | Re-index the sources | *Re-index* in the panel, or `omarchy-shell immich-background refreshPool` |
