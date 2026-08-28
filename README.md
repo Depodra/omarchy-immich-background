@@ -14,6 +14,9 @@ laptop battery.
 - **Albums, not folders.** Pick any number of albums — yours or ones shared
   with you — and the plugin draws a random photo from across all of them. New
   photos in an album are picked up automatically at the next re-index.
+- **Favourites too.** One toggle adds every photo you have marked as a
+  favourite, wherever it lives, to the pool — or use favourites on their own
+  without picking an album at all.
 - **Your choice of animation.** Crossfade, slide, wipe, zoom, or an instant
   cut, at the speed you like. Every transition is a plain property animation:
   no shader effects, no offscreen layers, nothing that keeps the GPU busy once
@@ -58,7 +61,8 @@ Then click the picture icon in the bar:
    in Immich under *Account settings → API keys* with the permissions listed
    under [API key permissions](#api-key-permissions) below.
 2. **Albums** — tick one or more. The list loads from the server once the
-   connection succeeds.
+   connection succeeds. *Include favourites* adds your favourited photos from
+   the whole library (and works with no album selected).
 3. **Rotation** and **Animation** — interval, battery behaviour, image size,
    transition style and duration.
 
@@ -89,7 +93,7 @@ these permissions. Each one maps to a single endpoint the plugin calls:
 | Permission | Used for |
 |------------|----------|
 | `album.read` | `GET /api/albums` — listing your albums in the panel (and verifying the key) |
-| `asset.read` | `POST /api/search/metadata` — indexing the photos in the chosen albums |
+| `asset.read` | `POST /api/search/metadata` — indexing the photos in the chosen albums and, if enabled, your favourites |
 | `asset.view` | `GET /api/assets/{id}/thumbnail?size=preview\|fullsize` — the *Preview* and *Full size* downloads |
 | `asset.download` | `GET /api/assets/{id}/original` — the *Original* download, and the fallback when a full-size rendition is unavailable |
 
@@ -115,8 +119,9 @@ scripts/       curl + jq client for the Immich API; keyring wrapper
 
 - The **pool** is the list of candidate asset ids for the chosen albums, built
   with `POST /api/search/metadata` (paginated, `type: IMAGE`, EXIF for
-  orientation). It is cached in `pool.json` and rebuilt when the albums or the
-  orientation rule change, or every 12 hours.
+  orientation; a second `isFavorite: true` query when favourites are included,
+  de-duplicated by id). It is cached in `pool.json` and rebuilt when the
+  albums, favourites toggle or orientation rule change, or every 12 hours.
 - Each change picks a random id that has not been shown recently, downloads it
   into `~/.cache/immich-background/` (the newest 30 files are kept), shows it,
   then prefetches the following one.

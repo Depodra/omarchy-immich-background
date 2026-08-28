@@ -15,6 +15,7 @@ var DEFAULTS = {
   quality: "preview",
   onBattery: "slow",
   landscapeOnly: true,
+  includeFavorites: false,
   poolRefreshHours: 12,
   cacheKeep: 30
 }
@@ -98,6 +99,7 @@ function normalize(raw) {
     quality: oneOf(src.quality, QUALITIES, DEFAULTS.quality),
     onBattery: oneOf(src.onBattery, BATTERY, DEFAULTS.onBattery),
     landscapeOnly: src.landscapeOnly === undefined || src.landscapeOnly === null ? DEFAULTS.landscapeOnly : (src.landscapeOnly === true || String(src.landscapeOnly) === "true"),
+    includeFavorites: src.includeFavorites === true || String(src.includeFavorites) === "true",
     poolRefreshHours: clampInt(src.poolRefreshHours, DEFAULTS.poolRefreshHours, 1, 720),
     cacheKeep: clampInt(src.cacheKeep, DEFAULTS.cacheKeep, 5, 500)
   }
@@ -132,7 +134,7 @@ function findEntry(config, id) {
 }
 
 function configured(settings) {
-  return settings.serverUrl !== "" && settings.albumIds.length > 0
+  return settings.serverUrl !== "" && (settings.albumIds.length > 0 || settings.includeFavorites)
 }
 
 // Milliseconds between changes, after the battery rule is applied. Returns 0
@@ -152,6 +154,7 @@ function poolStale(pool, settings, nowSec) {
   var ids = stringList(pool.albumIds).slice().sort().join(",")
   if (ids !== settings.albumIds.slice().sort().join(",")) return true
   if ((pool.landscape === true) !== settings.landscapeOnly) return true
+  if ((pool.favorites === true) !== settings.includeFavorites) return true
   var age = nowSec - (parseInt(String(pool.fetchedAt), 10) || 0)
   return age > settings.poolRefreshHours * 3600 || age < 0
 }

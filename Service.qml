@@ -59,6 +59,7 @@ Item {
     if (JSON.stringify(next) === JSON.stringify(settings)) return
     var poolKeysChanged = next.albumIds.join(",") !== settings.albumIds.join(",")
       || next.landscapeOnly !== settings.landscapeOnly
+      || next.includeFavorites !== settings.includeFavorites
     var qualityChanged = next.quality !== settings.quality
     settings = next
     if (qualityChanged) { nextPath = ""; nextAssetId = "" }
@@ -113,7 +114,7 @@ Item {
 
   readonly property string statusText: {
     if (!hasApiKey && keyChecked) return "No API key stored"
-    if (!settingsComplete) return settings.serverUrl === "" ? "Not configured" : "Choose at least one album"
+    if (!settingsComplete) return settings.serverUrl === "" ? "Not configured" : "Choose an album or include favourites"
     if (connectionError !== "") return connectionError
     if (poolProc.running) return "Indexing albums…"
     if (poolLoaded && poolSize === 0) return "No photos in the chosen albums"
@@ -269,7 +270,7 @@ Item {
     if (!force && now - lastPoolAttempt < 60000) return
     lastPoolAttempt = now
     poolProc.command = [immichScript, "pool", settings.serverUrl, settings.albumIds.join(","),
-      settings.landscapeOnly ? "1" : "0", poolPath]
+      settings.landscapeOnly ? "1" : "0", poolPath, settings.includeFavorites ? "1" : "0"]
     poolProc.running = true
   }
 

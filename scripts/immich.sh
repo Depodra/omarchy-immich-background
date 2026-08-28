@@ -7,9 +7,11 @@
 #       -> {"ok":true,"version":"3.1.0","name":"...","email":"..."}
 #   immich.sh albums <url>
 #       -> [{"id":..,"name":..,"count":N,"shared":bool}, ...]
-#   immich.sh pool   <url> <album-ids-csv> <landscape 0|1> <out-file>
-#       -> writes {"fetchedAt":epoch,"albumIds":[..],"landscape":bool,
-#                  "assets":[{"id":..,"w":..,"h":..}]} to out-file, prints count
+#   immich.sh pool   <url> <album-ids-csv> <landscape 0|1> <out-file> [favorites 0|1]
+#       -> writes {"fetchedAt":epoch,"albumIds":[..],"landscape":bool,"favorites":bool,
+#                  "assets":[{"id":..,"w":..,"h":..}]} to out-file, prints count.
+#          With favorites=1 every favourite image in the library is added to
+#          the album photos (album-ids may then be empty).
 #   immich.sh fetch  <url> <asset-id> <preview|fullsize|original> <cache-dir>
 #       -> downloads the image into cache-dir, prints the resulting path
 #
@@ -84,18 +86,14 @@ cmd_albums() {
   api "$url/api/albums" | jq -c '[ .[] | {id, name: .albumName, count: (.assetCount // 0), shared: (.shared // false)} ] | sort_by(.name | ascii_downcase)'
 }
 
-cmd_pool() {
-  local url ids landscape out page body resp tmp count
-  url=$(base_url "$1")
-  ids="${2:-}"; landscape="${3:-0}"; out="${4:-}"
-  [[ -n $ids && -n $out ]] || die "pool needs album ids and an output file" 2
-  POOL_TMP=$(mktemp)
-  tmp="$POOL_TMP"
-  printf '[]' > "$tmp"
+# Walks every page of one /search/metadata query, appending matching images
+# to $tmp. $1 is the JSON filter object (albumIds or isFavorite).
+search_pages() {
+  local filter="$1" landscape="$2" tmp="$3" page body resp
   page=1
   while [[ -n $page ]] && (( page <= 100 )); do
-    body=$(jq -nc --arg ids "$ids" --argjson page "$page" \
-      '{albumIds: ($ids | split(",") | map(select(length > 0))), type: "IMAGE", withExif: true, size: 1000, page: $page}')
+    body=$(jq -nc --argjson filter "$filter" --argjson page "$page" \
+      '$filter + {type: "IMAGE", withExif: true, size: 1000, page: $page}')
     resp=$(api -X POST -H 'Content-Type: application/json' --data "$body" "$url/api/search/metadata") || die "search failed"
     jq -c --argjson landscape "$landscape" --slurpfile acc "$tmp" '
       def dims: (.exifInfo // {}) as $e
@@ -110,9 +108,26 @@ cmd_pool() {
     mv "$tmp.next" "$tmp"
     page=$(jq -r '.assets.nextPage // empty' <<<"$resp")
   done
-  count=$(jq 'length' "$tmp")
-  jq -c --arg ids "$ids" --argjson landscape "$landscape" --arg now "$(date +%s)" \
-    '{fetchedAt: ($now | tonumber), albumIds: ($ids | split(",") | map(select(length > 0))), landscape: ($landscape == 1), assets: .}' \
+}
+
+cmd_pool() {
+  local url ids landscape out favorites tmp count
+  url=$(base_url "$1")
+  ids="${2:-}"; landscape="${3:-0}"; out="${4:-}"; favorites="${5:-0}"
+  [[ -n $out ]] || die "pool needs an output file" 2
+  [[ -n $ids || $favorites == 1 ]] || die "pool needs album ids or favorites=1" 2
+  POOL_TMP=$(mktemp)
+  tmp="$POOL_TMP"
+  printf '[]' > "$tmp"
+  if [[ -n $ids ]]; then
+    search_pages "$(jq -nc --arg ids "$ids" '{albumIds: ($ids | split(",") | map(select(length > 0)))}')" "$landscape" "$tmp"
+  fi
+  if [[ $favorites == 1 ]]; then
+    search_pages '{"isFavorite": true}' "$landscape" "$tmp"
+  fi
+  count=$(jq 'unique_by(.id) | length' "$tmp")
+  jq -c --arg ids "$ids" --argjson landscape "$landscape" --argjson favorites "$favorites" --arg now "$(date +%s)" \
+    '{fetchedAt: ($now | tonumber), albumIds: ($ids | split(",") | map(select(length > 0))), landscape: ($landscape == 1), favorites: ($favorites == 1), assets: unique_by(.id)}' \
     "$tmp" > "$out.tmp"
   mv "$out.tmp" "$out"
   echo "$count"
@@ -165,7 +180,7 @@ cmd_prune() {
 case "${1:-}" in
   check)  cmd_check "${2:-}" ;;
   albums) cmd_albums "${2:-}" ;;
-  pool)   cmd_pool "${2:-}" "${3:-}" "${4:-0}" "${5:-}" ;;
+  pool)   cmd_pool "${2:-}" "${3:-}" "${4:-0}" "${5:-}" "${6:-0}" ;;
   fetch)  cmd_fetch "${2:-}" "${3:-}" "${4:-preview}" "${5:-}" ;;
   prune)  cmd_prune "${2:-}" "${3:-30}" ;;
   *) die "usage: immich.sh check|albums|pool|fetch|prune ..." 2 ;;

@@ -312,7 +312,7 @@ Panel {
               options: root.service ? Model.albumOptions(root.service.albums) : []
               placeholderText: "Filter albums…"
               emptyText: root.service && root.service.albumsLoaded ? "No albums on this server" : "Connect to load albums"
-              noSelectionText: "Choose one or more albums"
+              noSelectionText: root.cfg.includeFavorites ? "Favourites only (no albums)" : "Choose one or more albums"
               foreground: root.foreground
               fontFamily: root.fontFamily
               onChanged: function(values) { root.save({ albumIds: values }) }
@@ -335,6 +335,16 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
+            }
+
+            Toggle {
+              width: parent.width
+              label: "Include favourites"
+              description: "Add every photo you have marked as a favourite, from any album"
+              checked: root.cfg.includeFavorites
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onClicked: root.save({ includeFavorites: !root.cfg.includeFavorites })
             }
 
             Toggle {
