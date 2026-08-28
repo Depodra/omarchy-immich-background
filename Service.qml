@@ -50,6 +50,17 @@ Item {
     IMMICH_BG_CACERT: settings.caCertPath
   })
 
+  // Every script call goes through here; see ImmichClient.qml for the
+  // result shape and lane rules.
+  ImmichClient {
+    id: client
+    scriptPath: root.immichScript
+    secretPath: root.secretScript
+    serverUrl: root.settings.serverUrl
+    env: root.scriptEnv
+    onKeyMissing: { root.hasApiKey = false; root.keyChecked = true }
+  }
+
   FileView {
     id: settingsFile
     path: root.settingsPath
@@ -149,14 +160,15 @@ Item {
   readonly property bool ready: settingsComplete && (hasApiKey || sharedOnly)
   readonly property int tickMs: Model.intervalMs(settings, onBattery)
   readonly property bool rotating: rotateTimer.running
-  readonly property bool busy: checkProc.running || albumsProc.running || poolProc.running || fetchProc.running
+  property bool indexing: false
+  readonly property bool busy: client.busy
   readonly property bool networkPaused: metered && settings.pauseOnMetered
 
   readonly property string statusText: {
     if (!hasApiKey && keyChecked && !sharedOnly) return "No API key stored"
     if (!settingsComplete) return settings.serverUrl === "" ? "Not configured" : "Choose an album, favourites or a filter"
     if (connectionError !== "") return connectionError
-    if (poolProc.running) return "Indexing photos…"
+    if (indexing) return "Indexing photos…"
     if (poolLoaded && poolSize === 0) return "No photos match"
     if (unreachableSince !== "") return "Server unreachable since " + unreachableSince + " · " + poolSize + " photos"
     if (paused) return "Paused · " + poolSize + " photos"
@@ -202,22 +214,13 @@ Item {
 
   // ------------------------------------------------------------ api key
 
-  Process {
-    id: keyProc
-    stdout: StdioCollector { waitForEnd: true }
-    onExited: function(code) {
-      root.hasApiKey = code === 0
+  function refreshKeyState() {
+    if (pluginDir === "") return
+    client.hasKey(function(r) {
+      root.hasApiKey = r.ok
       root.keyChecked = true
       root.ensureReady()
-    }
-  }
-
-  function refreshKeyState() {
-    if (pluginDir === "" || keyProc.running) return
-    // Set explicitly rather than trusting a binding: a change handler can
-    // run before a dependent binding has re-evaluated.
-    keyProc.command = [secretScript, "get"]
-    keyProc.running = true
+    })
   }
 
   // Stores the key (via the environment, never argv) then verifies the
@@ -229,9 +232,12 @@ Item {
     connectionError = ""
     if (cleanUrl !== settings.serverUrl) saveSettings({ serverUrl: cleanUrl })
     if (cleanKey !== "") {
-      storeKeyProc.command = ["bash", "-c", 'printf "%s" "$IMMICH_BG_KEY" | "$0" set', secretScript]
-      storeKeyProc.environment = ({ IMMICH_BG_KEY: cleanKey })
-      storeKeyProc.running = true
+      client.storeKey(cleanKey, function(r) {
+        if (!r.ok) { root.connectionError = "Could not store the API key"; return }
+        root.hasApiKey = true
+        root.keyChecked = true
+        root.checkConnection()
+      })
     } else if (hasApiKey) {
       checkConnection()
     } else {
@@ -239,19 +245,8 @@ Item {
     }
   }
 
-  Process {
-    id: storeKeyProc
-    onExited: function(code) {
-      environment = ({})
-      if (code !== 0) { root.connectionError = "Could not store the API key"; return }
-      root.hasApiKey = true
-      root.keyChecked = true
-      root.checkConnection()
-    }
-  }
-
   function forgetKey() {
-    Util.execArgv([secretScript, "clear"])
+    client.forgetKey()
     hasApiKey = false
     connected = false
     albums = []; albumsLoaded = false
@@ -265,19 +260,9 @@ Item {
   // ------------------------------------------------------------ server
 
   function checkConnection() {
-    if (checkProc.running || settings.serverUrl === "" || !hasApiKey) return
-    checkProc.environment = scriptEnv
-    checkProc.command = [immichScript, "check", settings.serverUrl]
-    checkProc.running = true
-  }
-
-  Process {
-    id: checkProc
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true }
-    onExited: function(code) {
-      var parsed = null
-      try { parsed = JSON.parse(String(stdout.text || "").trim()) } catch (e) { parsed = null }
+    if (settings.serverUrl === "" || !hasApiKey) return
+    client.check(function(r) {
+      var parsed = r.json
       if (parsed && parsed.ok === true) {
         root.connected = true
         root.connectionError = ""
@@ -289,87 +274,56 @@ Item {
         root.ensureReady()
       } else {
         root.connected = false
-        root.connectionError = parsed && parsed.error ? String(parsed.error)
-          : (String(stderr.text || "").trim() || "Connection failed")
+        root.connectionError = parsed && parsed.error ? String(parsed.error) : (r.stderr || "Connection failed")
       }
-    }
+    })
   }
 
   // Seven cheap requests that tell the panel which features the stored key
   // can back. Runs after every successful connection check and on demand.
   function checkPermissions() {
-    if (permsProc.running || settings.serverUrl === "" || !hasApiKey) return
+    if (settings.serverUrl === "" || !hasApiKey) return
     permissionsChecking = true
-    permsProc.environment = scriptEnv
-    permsProc.command = [immichScript, "permissions", settings.serverUrl]
-    permsProc.running = true
+    client.permissions(function(r) {
+      root.permissionsChecking = false
+      if (r.ok && r.json && typeof r.json === "object") root.permissions = r.json
+      else root.fail("Permission check failed: " + (r.stderr || "no answer"))
+    })
   }
 
   function can(permission) { return Model.permitted(permissions, permission) }
 
-  Process {
-    id: permsProc
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true }
-    onExited: function(code) {
-      root.permissionsChecking = false
-      var parsed = null
-      try { parsed = JSON.parse(String(stdout.text || "").trim()) } catch (e) { parsed = null }
-      if (code === 0 && parsed && typeof parsed === "object") root.permissions = parsed
-      else root.fail("Permission check failed: " + (String(stderr.text || "").trim() || "no answer"))
-    }
-  }
-
-  function loadList(proc, verb) {
-    if (proc.running || settings.serverUrl === "" || !hasApiKey) return
-    proc.environment = scriptEnv
-    proc.command = [immichScript, verb, settings.serverUrl]
-    proc.running = true
-  }
-
-  function loadAlbums() { loadList(albumsProc, "albums") }
-  function loadPeople() { loadList(peopleProc, "people") }
-  function loadTags() { loadList(tagsProc, "tags") }
-
-  function parseList(proc, code, label) {
-    if (code !== 0) { fail(label + " failed: " + String(proc.stderr.text || "").trim()); return null }
-    try {
-      var list = JSON.parse(String(proc.stdout.text || "").trim())
-      return Model.isArray(list) ? list : []
-    } catch (e) {
-      fail(label + " was not valid JSON")
+  // A list from the server, or null (with lastError set) when it failed.
+  function parseList(r, label) {
+    if (!r.ok) {
+      fail(r.reason === "parse" ? label + " was not valid JSON" : label + " failed: " + r.stderr)
       return null
     }
+    return Model.isArray(r.json) ? r.json : []
   }
 
-  Process {
-    id: albumsProc
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true }
-    onExited: function(code) {
-      var list = root.parseList(albumsProc, code, "Album list")
+  function loadAlbums() {
+    if (settings.serverUrl === "" || !hasApiKey) return
+    client.albums(function(r) {
+      var list = root.parseList(r, "Album list")
       if (list) { root.albums = list; root.albumsLoaded = true }
-    }
+    })
   }
 
-  Process {
-    id: peopleProc
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true }
-    onExited: function(code) {
-      var list = root.parseList(peopleProc, code, "People list (needs person.read)")
+  function loadPeople() {
+    if (settings.serverUrl === "" || !hasApiKey) return
+    client.people(function(r) {
+      var list = root.parseList(r, "People list (needs person.read)")
       if (list) { root.people = list; root.peopleLoaded = true }
-    }
+    })
   }
 
-  Process {
-    id: tagsProc
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true }
-    onExited: function(code) {
-      var list = root.parseList(tagsProc, code, "Tag list (needs tag.read)")
+  function loadTags() {
+    if (settings.serverUrl === "" || !hasApiKey) return
+    client.tags(function(r) {
+      var list = root.parseList(r, "Tag list (needs tag.read)")
       if (list) { root.tags = list; root.tagsLoaded = true }
-    }
+    })
   }
 
   // ------------------------------------------------------------ pool
@@ -392,24 +346,17 @@ Item {
   }
 
   function refreshPool(force) {
-    if (!ready || poolProc.running) return
+    if (!ready || indexing) return
     var now = Date.now()
     if (!force && now - lastPoolAttempt < 60000) return
     lastPoolAttempt = now
-    poolProc.environment = scriptEnv
-    poolProc.command = [immichScript, "pool", settings.serverUrl, poolPath, JSON.stringify(Model.poolFilters(settings))]
-    poolProc.running = true
-  }
-
-  Process {
-    id: poolProc
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true }
-    onExited: function(code) {
-      if (code !== 0) {
-        if (code === 3) root.hasApiKey = false
-        if (code === 2) root.fail("Could not index photos: " + String(stderr.text || "").trim())
-        else root.serverFailed("Could not index photos: " + String(stderr.text || "").trim())
+    indexing = true
+    client.pool(Model.poolFilters(settings), poolPath, function(r) {
+      root.indexing = false
+      if (!r.ok) {
+        // A rejected key is not a server outage: no backoff retries.
+        if (r.reason === "server") root.serverFailed("Could not index photos: " + r.stderr)
+        else root.fail("Could not index photos: " + r.stderr)
         return
       }
       root.lastError = ""
@@ -417,7 +364,7 @@ Item {
       root.connectionError = ""
       root.serverOk()
       poolFile.reload()
-    }
+    })
   }
 
   // Called whenever an input changes: settings, key, pool. Decides whether
@@ -638,7 +585,7 @@ Item {
   }
 
   function pumpFetch() {
-    if (fetchProc.running || fetchQueue.length === 0 || !ready) return
+    if (fetching || fetchQueue.length === 0 || !ready) return
     if (settings.pauseOnMetered && Date.now() - meteredCheckedAt > 60000) {
       if (!meteredProc.running) meteredProc.running = true
       return
@@ -657,43 +604,37 @@ Item {
     var job = fetchQueue[0]
     fetchQueue = fetchQueue.slice(1)
     var asset = Model.findAsset(pool ? pool.assets : [], job.id)
-    var args = [immichScript, "fetch", settings.serverUrl || "http://shared", job.id, settings.quality, cacheDir]
-    if (asset && asset.shareUrl && asset.shareKey) args = args.concat([String(asset.shareUrl), String(asset.shareKey)])
-    fetchProc.job = job
-    fetchProc.environment = scriptEnv
-    fetchProc.command = args
-    fetchProc.running = true
+    var share = asset && asset.shareUrl && asset.shareKey ? { url: asset.shareUrl, key: asset.shareKey } : null
+    fetching = true
+    client.fetch(job.id, settings.quality, cacheDir, share, function(r) { root.fetched(job, r) })
   }
 
-  Process {
-    id: fetchProc
-    property var job: ({})
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true }
-    onExited: function(code) {
-      var path = String(stdout.text || "").trim()
-      var finished = job
-      if (code !== 0 || path === "") {
-        if (code === 3) root.hasApiKey = false
-        root.serverFailed("Download failed: " + String(stderr.text || "").trim())
-        // Skip this asset next time round rather than retrying it forever.
-        root.history = Model.pushHistory(root.history, finished.id, 50)
-        if (finished.purpose === "show") {
-          var cached = root.pickCached(root.currentIds())
-          if (cached) root.displayOn(finished.target, cached.path, cached.id)
-        }
-        return
+  property bool fetching: false
+
+  function fetched(job, r) {
+    fetching = false
+    var path = r.text
+    if (!r.ok || path === "") {
+      // A rejected key is not a server outage: no backoff retries.
+      if (r.reason === "server" || r.ok) serverFailed("Download failed: " + r.stderr)
+      else fail("Download failed: " + r.stderr)
+      // Skip this asset next time round rather than retrying it forever.
+      history = Model.pushHistory(history, job.id, 50)
+      if (job.purpose === "show") {
+        var cached = pickCached(currentIds())
+        if (cached) displayOn(job.target, cached.path, cached.id)
       }
-      root.lastError = ""
-      root.serverOk()
-      if (finished.purpose === "show") root.displayOn(finished.target, path, finished.id)
-      else {
-        var next = root.readyQueue.slice()
-        next.push({ id: finished.id, path: path })
-        root.readyQueue = next
-      }
-      root.pumpFetch()
+      return
     }
+    lastError = ""
+    serverOk()
+    if (job.purpose === "show") displayOn(job.target, path, job.id)
+    else {
+      var next = readyQueue.slice()
+      next.push({ id: job.id, path: path })
+      readyQueue = next
+    }
+    pumpFetch()
   }
 
   // NetworkManager's metered flag: 1 = yes, 3 = guessed yes.
@@ -742,7 +683,6 @@ Item {
     return list[Math.floor(Math.random() * list.length)] || null
   }
 
-  Process { id: pruneProc; onExited: root.refreshCachedFiles() }
 
   // ------------------------------------------------------------ display
 
@@ -760,8 +700,7 @@ Item {
         notify(text ? "Now showing: " + text : "Background changed")
       }
     }
-    pruneProc.command = [immichScript, "prune", cacheDir, String(Math.max(settings.cacheKeep, settings.prefetchCount + targets.length + 2))]
-    pruneProc.running = true
+    client.prune(cacheDir, Math.max(settings.cacheKeep, settings.prefetchCount + targets.length + 2), function() { root.refreshCachedFiles() })
   }
 
   // Keep Omarchy's notion of "the current background" pointing at what is on
