@@ -262,7 +262,7 @@ Panel {
         || albumSelect.popupOpen || peopleSelect.popupOpen || tagSelect.popupOpen
         || intervalDropdown.popupOpen || orderDropdown.popupOpen || batteryDropdown.popupOpen
         || transitionDropdown.popupOpen || durationDropdown.popupOpen || fillDropdown.popupOpen
-        || lockDropdown.popupOpen || qualityDropdown.popupOpen || prefetchDropdown.popupOpen
+        || lockDropdown.popupOpen || qualityDropdown.popupOpen || prefetchDropdown.popupOpen || captionDropdown.popupOpen
         || ratingDropdown.popupOpen
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
@@ -814,6 +814,17 @@ Panel {
             Caption {
               visible: root.cfg.lockScreen === "fixed"
               text: "Pick the lock-screen image with `omarchy theme bg set <file>`; the desktop keeps rotating."
+            }
+            Choice {
+              id: captionDropdown
+              label: "Photo details on the background"
+              value: root.cfg.captionOverlay
+              options: Model.CAPTION_POSITIONS
+              onChanged: function(v) { root.save({ captionOverlay: v }) }
+            }
+            Caption {
+              visible: root.cfg.captionOverlay !== "off"
+              text: "Where and when it was taken, the file name and the album, in a corner of the desktop."
             }
             Setting {
               label: "Notify on change"

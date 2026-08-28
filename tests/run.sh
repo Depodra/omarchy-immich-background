@@ -43,6 +43,9 @@ f() { jq -nc "$1"; }
 check "shared link assets tagged" "$(jq -r '.assets[0].shareKey' "$P")" "SHARE123"
 "$S/immich.sh" pool "" "$P" "$(f '{sharedLinks:["'$U'/share/SHARE123"],landscapeOnly:false}')" >/dev/null;                   check "shared link without server url" "$(ids)" "4,5,6"
 check "asset metadata" "$(jq -r '.assets[0] | "\(.city)|\(.taken[0:4])"' "$P")" "Oslo|2025"
+check "shared link album name" "$(jq -r '.assets[0].album' "$P")" "Wallpapers"
+"$S/immich.sh" pool "$U" "$P" "$(f '{albumIds:["'$A'","'$B'"],includeFavorites:true,landscapeOnly:false}')" >/dev/null
+check "album names per asset" "$(jq -r '[.assets[] | "\(.id[7:8])=\(.album)"] | join(",")' "$P")" "1=Holidays,2=Holidays,3=Holidays,4=Wallpapers,5=Wallpapers,6=Wallpapers"
 "$S/immich.sh" pool "$U" "$P" "$(f '{landscapeOnly:false}')" >/dev/null 2>&1 && check "no source rejected" "0" "1" || check "no source rejected" "$?" "2"
 p1=$("$S/immich.sh" fetch "$U" "00000001-0000-4000-8000-000000000001" preview "$C");   check "fetch preview" "$(basename "$p1")" "00000001-0000-4000-8000-000000000001.jpg"
 p2=$("$S/immich.sh" fetch "$U" "00000001-0000-4000-8000-000000000001" preview "$C");   check "fetch cached reuse" "$p2" "$p1"

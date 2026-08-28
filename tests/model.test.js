@@ -34,3 +34,14 @@ test("poolStale, intervalMs, parseSharedLink, configured, backoffMs, caption", (
   assert.ok(m.backoffMs(1) < m.backoffMs(4))
   assert.equal(m.caption({ city: "Oslo", country: "Norway", taken: "2025-05-20T10:00:00Z" }, d => "20/5/25"), "Oslo, Norway · 20/5/25")
 })
+
+test("overlayLines: place · date, file name, album; nothing for missing assets", () => {
+  const fmt = () => "20 May 2025"
+  assert.deepEqual(m.overlayLines({ city: "Oslo", country: "Norway", taken: "2025-05-20T10:00:00Z", name: "x.jpg", album: "Trips" }, fmt),
+    ["Oslo, Norway · 20 May 2025", "x.jpg", "Trips"])
+  assert.deepEqual(m.overlayLines({ name: "x.jpg" }, fmt), ["x.jpg"])
+  assert.deepEqual(m.overlayLines(null, fmt), [])
+  assert.equal(m.normalize({ captionOverlay: "nope" }).captionOverlay, "off")
+  assert.equal(m.normalize({ captionOverlay: "top-left" }).captionOverlay, "top-left")
+  assert.ok(m.displaySummary(m.normalize({ captionOverlay: "top-left" })).endsWith("caption"))
+})

@@ -35,6 +35,7 @@ var DEFAULTS = {
   kenBurns: false,
   perMonitor: false,
   lockScreen: "follow",
+  captionOverlay: "off",
   notifyOnChange: false,
   // ---- network / cache
   quality: "preview",
@@ -112,6 +113,14 @@ var FILL_MODES = [
 var LOCK_MODES = [
   { value: "follow", label: "Same photo as the desktop" },
   { value: "fixed",  label: "Keep a fixed lock-screen image" }
+]
+
+var CAPTION_POSITIONS = [
+  { value: "off",          label: "Off" },
+  { value: "bottom-right", label: "Bottom right" },
+  { value: "bottom-left",  label: "Bottom left" },
+  { value: "top-right",    label: "Top right" },
+  { value: "top-left",     label: "Top left" }
 ]
 
 var RATINGS = [
@@ -197,6 +206,7 @@ function normalize(raw) {
     kenBurns: bool(src.kenBurns, d.kenBurns),
     perMonitor: bool(src.perMonitor, d.perMonitor),
     lockScreen: oneOf(src.lockScreen, LOCK_MODES, d.lockScreen),
+    captionOverlay: oneOf(src.captionOverlay, CAPTION_POSITIONS, d.captionOverlay),
     notifyOnChange: bool(src.notifyOnChange, d.notifyOnChange),
     quality: oneOf(src.quality, QUALITIES, d.quality),
     prefetchCount: clampInt(src.prefetchCount, d.prefetchCount, 1, 20),
@@ -285,7 +295,23 @@ function displaySummary(settings) {
   var parts = [settings.fillMode === "fit" ? "fit" : "crop", shortLabel(labelFor(TRANSITIONS, settings.transition))]
   if (settings.kenBurns) parts.push("Ken Burns")
   if (settings.perMonitor) parts.push("per screen")
+  if (settings.captionOverlay !== "off") parts.push("caption")
   return parts.join(" · ")
+}
+
+// The lines drawn over the photo when the caption overlay is on: place and
+// date, the file name, the album. Empty lines are dropped; an asset with
+// nothing known about it yields [].
+function overlayLines(asset, formatDate) {
+  if (!asset) return []
+  var lines = []
+  var place = [asset.city, asset.country].filter(function(p) { return p && String(p) !== "" }).join(", ")
+  var when = formatTaken(asset, formatDate)
+  var first = [place, when].filter(function(x) { return x !== "" }).join(" · ")
+  if (first) lines.push(first)
+  if (asset.name) lines.push(String(asset.name))
+  if (asset.album) lines.push(String(asset.album))
+  return lines
 }
 
 function downloadSummary(settings) {

@@ -85,7 +85,9 @@ Then click the picture icon in the bar:
 2. **Photos to draw from** — tick albums, favourites, loose photos, or paste a
    shared link. Narrow with **Filters** if you like.
 3. **Rotation**, **Display** and **Downloads** — interval, order, battery
-   behaviour, animation, fit, per-screen photos, lock screen, image size.
+   behaviour, animation, fit, per-screen photos, lock screen, photo details
+   overlay (where and when it was taken, file name, album — in a corner of
+   the desktop), image size.
 
 Each section collapses to a one-line summary; click its header to open it.
 Sections stay open when they need attention (nothing configured, a

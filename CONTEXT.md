@@ -19,4 +19,5 @@ Names the plugin's concepts so code, tests and reviews use the same words.
 - **Scheduler** — the pure reducer (`Scheduler.js`) that decides when the next change happens: `step(state, event, ctx) -> { state, action }` over `{ nextChangeAt, deferredUntil, wokeAt }`. Service's timers only send it `tick`, `hiddenChecked`, `wake`, `manual`, `reschedule`; it answers `change`, `check` or `idle`.
 - **Engine** — the pure reducer (`Engine.js`) that turns events (pool loaded, tick, fetched, …) into commands (fetch, display, persist, prune, removeFile). Service executes the commands.
 - **UiState** — panel-only layout (which sections are open) in `ui.json`, owned by `UiState.qml`; never part of settings.
+- **Caption overlay** — the optional photo-details pill drawn on the desktop by `Wallpaper.qml` from `Model.overlayLines(asset)`: place · date, file name, album. Position is the `captionOverlay` setting (`off` or a corner).
 - **Takeover** — disabling Omarchy's own `omarchy.background` renderer while this plugin draws the desktop; *hand back* reverses it.

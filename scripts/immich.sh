@@ -14,7 +14,7 @@
 #   immich.sh people <url>     -> [{"id","name"}, ...]           (person.read)
 #   immich.sh tags   <url>     -> [{"id","name"}, ...]           (tag.read)
 #   immich.sh pool   <url> <out-file> <filters-json>
-#       -> writes {"fetchedAt","filterKey","assets":[{id,w,h,taken,city,country,name[,shareUrl,shareKey]}]}
+#       -> writes {"fetchedAt","filterKey","assets":[{id,w,h,taken,city,country,name,album[,shareUrl,shareKey]}]}
 #          and prints the asset count. filters-json is Model.poolFilters().
 #   immich.sh fetch  <url> <asset-id> <preview|fullsize|original> <cache-dir> [share-url share-key]
 #       -> downloads the image into cache-dir, prints the resulting path
@@ -193,16 +193,17 @@ ASSET_JQ='
 '
 
 # Walks every page of one /search/metadata query, appending matching images
-# to $POOL_TMP. $1 is the JSON object of extra filter fields.
+# to $POOL_TMP. $1 is the JSON object of extra filter fields, $3 the album
+# name the query is scoped to ("" for favourites, loose photos, library).
 search_pages() {
-  local extra="$1" landscape="$2" page body resp
+  local extra="$1" landscape="$2" album="${3:-}" page body resp
   page=1
   while [[ -n $page ]] && (( page <= 100 )); do
     body=$(jq -nc --argjson extra "$extra" --argjson page "$page" \
       '$extra + {type: "IMAGE", withExif: true, size: 1000, page: $page}')
     resp=$(api -X POST -H 'Content-Type: application/json' --data "$body" "$url/api/search/metadata") || die "search failed"
-    jq -c --argjson landscape "$landscape" --slurpfile acc "$POOL_TMP" "$ASSET_JQ"'
-      $acc[0] + [ .assets.items[] | keep($landscape) ]' <<<"$resp" > "$POOL_TMP.next"
+    jq -c --argjson landscape "$landscape" --arg album "$album" --slurpfile acc "$POOL_TMP" "$ASSET_JQ"'
+      $acc[0] + [ .assets.items[] | keep($landscape) | . + {album: $album} ]' <<<"$resp" > "$POOL_TMP.next"
     mv "$POOL_TMP.next" "$POOL_TMP"
     page=$(jq -r '.assets.nextPage // empty' <<<"$resp")
   done
@@ -220,13 +221,14 @@ shared_link_assets() {
   resp=$(SHARE_KEY="$share_key" api "$url/api/shared-links/me") || die "shared link failed: $link"
   url="$saved_url"
   jq -c --argjson landscape "$landscape" --arg su "$share_url" --arg sk "$share_key" --slurpfile acc "$POOL_TMP" "$ASSET_JQ"'
-    $acc[0] + [ ((.assets // []) + ((.album // {}).assets // []))[] | keep($landscape) | . + {shareUrl: $su, shareKey: $sk} ]' \
+    ((.album // {}).albumName // "") as $album
+    | $acc[0] + [ ((.assets // []) + ((.album // {}).assets // []))[] | keep($landscape) | . + {album: $album, shareUrl: $su, shareKey: $sk} ]' \
     <<<"$resp" > "$POOL_TMP.next"
   mv "$POOL_TMP.next" "$POOL_TMP"
 }
 
 cmd_pool() {
-  local out filters landscape base count link source extra star min
+  local out filters landscape base count link source extra star min names album_id
   local -a sources ratings
   [[ -n ${1:-} ]] && url=$(base_url "$1") || url=""
   out="${2:-}"; filters="${3:-}"
@@ -240,14 +242,22 @@ cmd_pool() {
     + (if (.takenAfter // "") != "" then {takenAfter: (.takenAfter + "T00:00:00.000Z")} else {} end)
     + (if (.takenBefore // "") != "" then {takenBefore: (.takenBefore + "T23:59:59.999Z")} else {} end)' <<<"$filters")
   # Each source is one extra filter object merged onto the base.
+  # Each source is {album: name, filter: {...}}; one query per album so
+  # every asset knows which album it came from.
   sources=()
   if [[ -n $url ]]; then
-    jq -e '(.albumIds // [] | length) > 0' <<<"$filters" >/dev/null && sources+=("$(jq -c '{albumIds: .albumIds}' <<<"$filters")")
-    jq -e '.includeFavorites == true' <<<"$filters" >/dev/null && sources+=('{"isFavorite": true}')
-    jq -e '.notInAlbum == true' <<<"$filters" >/dev/null && sources+=('{"isNotInAlbum": true}')
+    if jq -e '(.albumIds // [] | length) > 0' <<<"$filters" >/dev/null; then
+      names=$(api "$url/api/albums" 2>/dev/null | jq -c 'map({key: .id, value: .albumName}) | from_entries' 2>/dev/null) || names='{}'
+      while IFS= read -r album_id; do
+        [[ -n $album_id ]] || continue
+        sources+=("$(jq -nc --arg id "$album_id" --argjson names "$names" '{album: ($names[$id] // ""), filter: {albumIds: [$id]}}')")
+      done < <(jq -r '.albumIds[]' <<<"$filters")
+    fi
+    jq -e '.includeFavorites == true' <<<"$filters" >/dev/null && sources+=('{"album": "", "filter": {"isFavorite": true}}')
+    jq -e '.notInAlbum == true' <<<"$filters" >/dev/null && sources+=('{"album": "", "filter": {"isNotInAlbum": true}}')
     # Filters alone: the whole library, narrowed by them.
     if (( ${#sources[@]} == 0 )) && jq -e '($base != {}) or ((.minRating // 0) > 0)' --argjson base "$base" <<<"$filters" >/dev/null; then
-      sources+=('{}')
+      sources+=('{"album": "", "filter": {}}')
     fi
   fi
   # The API matches an exact rating, so "N stars or more" is one query per level.
@@ -259,8 +269,8 @@ cmd_pool() {
   count=0
   for source in "${sources[@]}"; do
     for star in "${ratings[@]}"; do
-      extra=$(jq -c --argjson b "$base" --argjson s "$star" '$b + . + (if $s > 0 then {rating: $s} else {} end)' <<<"$source")
-      search_pages "$extra" "$landscape"
+      extra=$(jq -c --argjson b "$base" --argjson s "$star" '$b + .filter + (if $s > 0 then {rating: $s} else {} end)' <<<"$source")
+      search_pages "$extra" "$landscape" "$(jq -r '.album' <<<"$source")"
       count=$((count + 1))
     done
   done

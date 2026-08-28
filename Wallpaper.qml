@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
+import "Model.js" as Model
 
 // One background surface per screen. The service tells it what to show and
 // how; the surface owns the two-photo crossover so a change on a slow
@@ -38,6 +39,12 @@ PanelWindow {
   property bool settling: false
 
   readonly property string fillMode: service ? service.settings.fillMode : "crop"
+  readonly property string captionPosition: service ? service.settings.captionOverlay : "off"
+  // Re-evaluated whenever the engine state changes, so the caption follows
+  // the assignment for this screen.
+  readonly property var asset: service && service.engine ? service.assetForScreen(screenName) : null
+  readonly property var captionLines: captionPosition !== "off"
+    ? Model.overlayLines(asset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleLongDate) }) : []
   readonly property bool kenBurns: service ? service.kenBurnsActive : false
   readonly property real dpr: screen && screen.devicePixelRatio ? screen.devicePixelRatio : 1
   readonly property size decodeSize: Qt.size(Math.max(1, Math.ceil(width * dpr)), Math.max(1, Math.ceil(height * dpr)))
@@ -134,6 +141,46 @@ PanelWindow {
           win.pending = ""
           win.progress = 1
           win.failed(failedPath)
+        }
+      }
+    }
+  }
+
+  // Photo details in a corner. Hidden while a change is in flight so the
+  // text never describes a photo that is not on screen yet, and while an
+  // external background (no asset) is shown.
+  Rectangle {
+    id: captionPill
+    visible: opacity > 0
+    opacity: win.captionLines.length > 0 && win.pending === "" ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+    color: Qt.rgba(0, 0, 0, 0.45)
+    radius: Style.cornerRadius > 0 ? Style.space(10) : 0
+    width: captionText.implicitWidth + Style.space(28)
+    height: captionText.implicitHeight + Style.space(18)
+    anchors.margins: Style.space(28)
+    anchors.left: win.captionPosition.indexOf("left") !== -1 ? parent.left : undefined
+    anchors.right: win.captionPosition.indexOf("right") !== -1 ? parent.right : undefined
+    anchors.top: win.captionPosition.indexOf("top") === 0 ? parent.top : undefined
+    anchors.bottom: win.captionPosition.indexOf("bottom") === 0 ? parent.bottom : undefined
+
+    Column {
+      id: captionText
+      anchors.centerIn: parent
+      spacing: Style.space(3)
+      Repeater {
+        model: win.captionLines
+        Text {
+          required property string modelData
+          required property int index
+          text: modelData
+          color: index === 0 ? "white" : Qt.rgba(1, 1, 1, 0.75)
+          font.family: Style.font.family
+          font.pixelSize: index === 0 ? Style.font.body : Style.font.caption
+          horizontalAlignment: win.captionPosition.indexOf("right") !== -1 ? Text.AlignRight : Text.AlignLeft
+          width: Math.min(implicitWidth, win.width * 0.4)
+          elide: Text.ElideMiddle
+          style: Text.Normal
         }
       }
     }

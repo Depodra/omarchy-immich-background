@@ -419,6 +419,13 @@ Item {
 
   function currentIds() { return Engine.currentIds(engine) }
 
+  // The pool asset a given screen is showing, or null for an external
+  // background or nothing yet.
+  function assetForScreen(screenName) {
+    var a = Engine.assignmentFor(engine, screenName)
+    return a && a.id && pool ? Model.findAsset(pool.assets, String(a.id)) : null
+  }
+
   function showOnTarget(target, path, kind, ms) {
     var list = wallpapers.instances
     for (var i = 0; i < list.length; i++) {
