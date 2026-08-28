@@ -125,3 +125,15 @@ function statusText(link, settings, power, network, paused, pool, clock) {
   if (rotate) return pool.size + " photos · next in " + Model.formatCountdown(clock.nextChangeAt - clock.now)
   return pool.size + " photos"
 }
+
+// The Server section's collapsed summary: host, then the most useful
+// thing about the link. perms is the permission map or null.
+function serverSummary(link, settings, perms) {
+  if (settings.serverUrl === "") return "not configured"
+  var host = settings.serverUrl.replace(/^https?:\/\//, "")
+  if (link.detail !== "") return host + " · " + link.detail
+  if (!hasKey(link)) return host + " · no API key"
+  if (link.phase !== "online") return host
+  var p = Model.permissionSummary(perms)
+  return host + " · connected" + (p !== "" && p !== "all permissions granted" ? " · " + p : "")
+}

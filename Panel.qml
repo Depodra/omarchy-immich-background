@@ -4,6 +4,7 @@ import Quickshell
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
+import "Link.js" as Link
 
 // Bar icon plus the settings popout. All state lives in the service; this
 // panel only draws it and writes changes back through service.saveSettings.
@@ -40,23 +41,8 @@ Panel {
     if (service) service.saveSettings(patch)
   }
 
-  // Sections remember whether they were left open, in settings.json.
-  function setSectionOpen(key, open) {
-    var next = cfg.openSections.filter(function(k) { return k !== key })
-    if (open) next.push(key)
-    save({ openSections: next })
-  }
-
-  function serverSummary() {
-    if (!service) return ""
-    if (cfg.serverUrl === "") return "not configured"
-    var host = cfg.serverUrl.replace(/^https?:\/\//, "")
-    if (link.detail !== "") return host + " · " + link.detail
-    if (!service.hasApiKey) return host + " · no API key"
-    if (link.phase !== "online") return host
-    var perms = Model.permissionSummary(service.permissions)
-    return host + " · connected" + (perms !== "" && perms !== "all permissions granted" ? " · " + perms : "")
-  }
+  // Sections remember whether they were left open, in ui.json.
+  UiState { id: ui }
 
   function openFromHotkey() { open() }
 
@@ -166,7 +152,7 @@ Panel {
     property string title: ""
     property string summary: ""
     property bool forced: false
-    readonly property bool expanded: forced || root.cfg.openSections.indexOf(key) !== -1
+    readonly property bool expanded: forced || ui.isOpen(key)
     default property alias content: body.data
 
     width: parent ? parent.width : implicitWidth
@@ -210,7 +196,7 @@ Panel {
         anchors.fill: parent
         enabled: !sec.forced
         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-        onClicked: root.setSectionOpen(sec.key, !sec.expanded)
+        onClicked: ui.setOpen(sec.key, !sec.expanded)
       }
     }
 
@@ -412,7 +398,7 @@ Panel {
           Section {
             key: "server"
             title: "Server"
-            summary: root.serverSummary()
+            summary: root.service ? Link.serverSummary(root.link, root.cfg, root.service.permissions) : ""
             forced: root.editingConnection || !root.hasServer || root.link.detail !== ""
 
             Row {

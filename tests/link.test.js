@@ -89,3 +89,20 @@ test("gates: rotate, download, cacheOnly", () => {
   assert.equal(G(at("no-key"), {}).rotate, false)
   assert.equal(G(at("no-key"), { serverUrl: "", sharedLinks: ["https://p/share/k"] }).rotate, true)
 })
+
+test("serverSummary: host plus the most useful thing about the link", () => {
+  const s = Model.normalize({ serverUrl: "https://photos.example.com" })
+  const rows = [
+    [at("online"), Model.normalize({}), null, "not configured"],
+    [at("unreachable", { detail: "Connection refused" }), s, null, "photos.example.com · Connection refused"],
+    [at("no-key"), s, null, "photos.example.com · no API key"],
+    [at("unconfigured"), s, null, "photos.example.com · no API key"],
+    [at("checking"), s, null, "photos.example.com"],
+    [at("unreachable", { since: "10:05", failures: 1 }), s, null, "photos.example.com"],
+    [at("online"), s, null, "photos.example.com · connected"],
+    [at("online"), s, { "album.read": true, "asset.read": true }, "photos.example.com · connected"],
+    [at("online"), s, { "album.read": true, "person.read": false }, "photos.example.com · connected · 1 optional permission missing"],
+    [at("online"), s, { "asset.read": false }, "photos.example.com · connected · missing asset.read"]
+  ]
+  for (const [link, settings, perms, want] of rows) assert.equal(Link.serverSummary(link, settings, perms), want)
+})

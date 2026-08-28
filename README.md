@@ -147,16 +147,20 @@ cannot do more than read the albums it can see.
 
 ```
 Panel.qml        bar icon + settings popout           writes  ~/.local/state/immich-background/settings.json
+UiState.qml      which panel sections are open        writes  ~/.local/state/immich-background/ui.json
 Service.qml      background layer on every screen,    reads   settings.json (watched), pool.json, state.json
-                 rotation timer, health/backoff, IPC; feeds Engine.js and executes its commands
+                 timers, backoff, IPC; feeds Engine.js, Link.js and Scheduler.js and acts on what they return
 Engine.js        the photo pipeline as a pure reducer: step(state, event) -> { state, commands }
                  (which photo goes on which screen, what to download next, what to remember)
+Link.js          the server link as one value { phase, since, failures, detail }; gates() and the status line
+Scheduler.js     when the next change happens: step(state, event, ctx) -> { state, action }
+                 (interval, defer while hidden, wake/unlock)
 ImmichClient.qml the only caller of the scripts: two serialised lanes, one result shape
 Wallpaper.qml    one layer-shell surface per screen; owns the two-photo crossover
 Photo.qml        one photo: crop, or fit over a soft backdrop; Ken Burns
 Model.js         pure helpers: settings schema, picking, option tables, summaries
 scripts/         curl + jq client for the Immich API; keyring wrapper
-tests/           mock Immich server + script runner; node:test suites for Model.js and Engine.js
+tests/           mock Immich server + script runner; node:test suites for Model, Engine, Link and Scheduler
 CONTEXT.md       the vocabulary (pool, target, fetch job, gates, lane, …)
 ```
 

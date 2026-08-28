@@ -9,6 +9,7 @@ test("normalize clamps, trims and falls back", () => {
   assert.deepEqual(s.albumIds, ["a", "b"]); assert.equal(s.serverUrl, "https://x")
   assert.equal(s.intervalMinutes, 5); assert.equal(s.transition, "fade"); assert.equal(s.landscapeOnly, false)
   assert.equal(s.takenAfter, ""); assert.equal(s.minRating, 5)
+  assert.equal("openSections" in m.normalize({ openSections: ["server"] }), false, "panel layout is not a setting")
 })
 
 const A = [{ id: "1", taken: "2024-01-01" }, { id: "2", taken: "2022-01-01" }, { id: "3", taken: "2023-01-01" }]

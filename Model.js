@@ -42,9 +42,7 @@ var DEFAULTS = {
   cacheKeep: 30,
   poolRefreshHours: 12,
   insecureTls: false,
-  caCertPath: "",
-  // ---- panel layout: which collapsible sections are open
-  openSections: []
+  caCertPath: ""
 }
 
 // Every API permission the plugin can use, in the order the panel lists
@@ -205,8 +203,7 @@ function normalize(raw) {
     cacheKeep: clampInt(src.cacheKeep, d.cacheKeep, 5, 500),
     poolRefreshHours: clampInt(src.poolRefreshHours, d.poolRefreshHours, 1, 720),
     insecureTls: bool(src.insecureTls, d.insecureTls),
-    caCertPath: String(src.caCertPath || "").trim(),
-    openSections: stringList(src.openSections)
+    caCertPath: String(src.caCertPath || "").trim()
   }
 }
 

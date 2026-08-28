@@ -18,4 +18,5 @@ Names the plugin's concepts so code, tests and reviews use the same words.
 - **Link** — the server link as one value (`Link.js`): `{ phase, since, failures, detail }` with phase `unconfigured | no-key | checking | online | unreachable`. Service moves it through `keyFound/keyLost/checking/ok/failed`; `gates(link, …)` derives rotate/download/cacheOnly and the status line from it.
 - **Scheduler** — the pure reducer (`Scheduler.js`) that decides when the next change happens: `step(state, event, ctx) -> { state, action }` over `{ nextChangeAt, deferredUntil, wokeAt }`. Service's timers only send it `tick`, `hiddenChecked`, `wake`, `manual`, `reschedule`; it answers `change`, `check` or `idle`.
 - **Engine** — the pure reducer (`Engine.js`) that turns events (pool loaded, tick, fetched, …) into commands (fetch, display, persist, prune, removeFile). Service executes the commands.
+- **UiState** — panel-only layout (which sections are open) in `ui.json`, owned by `UiState.qml`; never part of settings.
 - **Takeover** — disabling Omarchy's own `omarchy.background` renderer while this plugin draws the desktop; *hand back* reverses it.
