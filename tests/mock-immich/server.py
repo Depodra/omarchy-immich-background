@@ -7,6 +7,12 @@ API key: test-key-123. Shared link key: SHARE123. MOCK_DENY=person.read,tag.read
 (comma-separated Immich permissions) answers those endpoints with 403 to
 exercise the permission probe. Generates its own images
 into ./img on first run (needs ImageMagick's `magick`, else solid PNGs).
+
+For screenshots against a live shell: MOCK_ANYKEY=1 accepts whatever API
+key the plugin already holds (so the keyring is left alone), and
+MOCK_META=<json file> overrides per-asset fields — {"<file>": {"city": …,
+"country": …, "taken": …, "name": …}} keyed by the image file stem, plus an
+optional "account" name — so captions match real photos dropped into ./img.
 """
 import json, os, subprocess, sys, struct, zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -32,6 +38,8 @@ PEOPLE = {"p1": ("c0000000-0000-4000-8000-0000000000p1".replace("p", "0"), "Alic
 PEOPLE["p1"] = ("c0000000-0000-4000-8000-000000000001", "Alice")
 TAGS = {"t1": ("d0000000-0000-4000-8000-000000000001", "beach"), "t2": ("d0000000-0000-4000-8000-000000000002", "city")}
 DENY = set(p for p in os.environ.get("MOCK_DENY", "").split(",") if p)
+ANYKEY = os.environ.get("MOCK_ANYKEY", "") != ""
+META = json.load(open(os.environ["MOCK_META"])) if os.environ.get("MOCK_META") else {}
 COLORS = ["tomato", "steelblue", "seagreen", "goldenrod", "slateblue", "darkorange", "orchid"]
 
 def ensure_images():
@@ -50,9 +58,11 @@ def ensure_images():
       open(path.replace(".jpg", ".png"), "wb").write(png)
 
 def dto(a):
-  return {"id": a[0], "type": "IMAGE", "originalFileName": a[1] + ".jpg", "isFavorite": a[6],
+  m = META.get(a[1], {})
+  return {"id": a[0], "type": "IMAGE", "originalFileName": m.get("name", a[1] + ".jpg"), "isFavorite": a[6],
           "exifInfo": {"exifImageWidth": a[2], "exifImageHeight": a[3], "orientation": a[4],
-                       "dateTimeOriginal": a[8], "city": a[9] or None, "country": a[10] or None, "rating": a[7]}}
+                       "dateTimeOriginal": m.get("taken", a[8]), "city": m.get("city", a[9]) or None,
+                       "country": m.get("country", a[10]) or None, "rating": a[7]}}
 
 class H(BaseHTTPRequestHandler):
   def log_message(self, f, *args): sys.stderr.write("%s %s\n" % (self.command, self.path))
@@ -60,7 +70,7 @@ class H(BaseHTTPRequestHandler):
     b = json.dumps(obj).encode(); self.send_response(code)
     self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
   def auth(self, allow_share=False):
-    if self.headers.get("x-api-key") == KEY: return "key"
+    if self.headers.get("x-api-key") == KEY or (ANYKEY and self.headers.get("x-api-key")): return "key"
     q = parse_qs(urlparse(self.path).query)
     if allow_share and (self.headers.get("x-immich-share-key") == SHARE or q.get("key", [None])[0] == SHARE): return "share"
     self.send_json({"message": "Invalid API key"}, 401); return None
@@ -90,7 +100,7 @@ class H(BaseHTTPRequestHandler):
     if p == "/api/albums" and self.denied("album.read"): return
     if p == "/api/people" and self.denied("person.read"): return
     if p == "/api/tags" and self.denied("tag.read"): return
-    if p == "/api/users/me": return self.send_json({"name": "Mock User", "email": "mock@example.com"})
+    if p == "/api/users/me": return self.send_json({"name": META.get("account", "Mock User"), "email": "mock@example.com"})
     if p == "/api/albums": return self.send_json([{"id": i, "albumName": n, "assetCount": sum(1 for a in ASSETS if a[5] == k), "shared": k == "b"} for k, (i, n) in ALBUMS.items()])
     if p == "/api/people": return self.send_json({"total": 2, "hidden": 0, "people": [{"id": i, "name": n} for i, n in PEOPLE.values()]})
     if p == "/api/tags": return self.send_json([{"id": i, "value": n, "name": n} for i, n in TAGS.values()])
