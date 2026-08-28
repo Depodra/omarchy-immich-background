@@ -40,6 +40,24 @@ Panel {
     if (service) service.saveSettings(patch)
   }
 
+  // Sections remember whether they were left open, in settings.json.
+  function setSectionOpen(key, open) {
+    var next = cfg.openSections.filter(function(k) { return k !== key })
+    if (open) next.push(key)
+    save({ openSections: next })
+  }
+
+  function serverSummary() {
+    if (!service) return ""
+    if (cfg.serverUrl === "") return "not configured"
+    var host = cfg.serverUrl.replace(/^https?:\/\//, "")
+    if (service.connectionError !== "") return host + " · " + service.connectionError
+    if (!service.hasApiKey) return host + " · no API key"
+    if (!service.connected) return host
+    var perms = Model.permissionSummary(service.permissions)
+    return host + " · connected" + (perms !== "" && perms !== "all permissions granted" ? " · " + perms : "")
+  }
+
   function openFromHotkey() { open() }
 
   function open() {
@@ -135,6 +153,109 @@ Panel {
   component Action: Button {
     bordered: true
     foreground: root.foreground
+  }
+
+  // A collapsible group of settings. The header row shows a one-line summary
+  // while collapsed; the body animates its height the way the network
+  // panel's band pills do. `forced` keeps a section open when it needs
+  // attention (nothing configured, connection error) regardless of what the
+  // user last chose.
+  component Section: Column {
+    id: sec
+    property string key: ""
+    property string title: ""
+    property string summary: ""
+    property bool forced: false
+    readonly property bool expanded: forced || root.cfg.openSections.indexOf(key) !== -1
+    default property alias content: body.data
+
+    width: parent ? parent.width : implicitWidth
+    spacing: Style.space(8)
+
+    Item {
+      width: parent.width
+      height: headerRow.implicitHeight
+
+      Row {
+        id: headerRow
+        width: parent.width
+        spacing: Style.space(6)
+
+        Text {
+          id: chevron
+          anchors.verticalCenter: parent.verticalCenter
+          text: sec.expanded ? "\uf078" : "\uf054"
+          color: sec.forced ? Qt.darker(root.dim, 1.3) : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+        SectionHeader {
+          id: header
+          anchors.verticalCenter: parent.verticalCenter
+          text: sec.title
+        }
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          width: Math.max(0, parent.width - chevron.width - header.width - parent.spacing * 2)
+          visible: !sec.expanded && sec.summary !== ""
+          text: sec.summary
+          elide: Text.ElideRight
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        enabled: !sec.forced
+        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: root.setSectionOpen(sec.key, !sec.expanded)
+      }
+    }
+
+    Item {
+      width: parent.width
+      clip: true
+      visible: height > 0
+      height: sec.expanded ? body.implicitHeight : 0
+      opacity: sec.expanded ? 1 : 0
+
+      Behavior on height { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+      Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+
+      Column {
+        id: body
+        width: parent.width
+        spacing: Style.space(8)
+      }
+    }
+  }
+
+  // One line of the permission readout: glyph, permission id, what it unlocks.
+  component PermissionRow: Row {
+    property var row: ({})
+    width: parent ? parent.width : implicitWidth
+    spacing: Style.space(8)
+    Text {
+      width: Style.space(14)
+      text: row.state === "yes" ? "\uf00c" : row.state === "no" ? "\uf00d" : "\uf128"
+      color: row.state === "yes" ? root.foreground : row.state === "no" && row.required ? root.urgent : root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+    }
+    Text {
+      width: Style.space(118)
+      text: row.id
+      elide: Text.ElideRight
+      color: row.state === "no" ? (row.required ? root.urgent : root.dim) : root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+    }
+    Caption {
+      width: parent.width - Style.space(132) - parent.spacing * 2
+      text: row.state === "no" ? row.without : row.state === "unknown" ? row.feature + " — could not check" : row.feature
+    }
   }
 
   KeyboardPanel {
@@ -292,11 +413,11 @@ Panel {
           }
 
           // ---- connection
-          SectionHeader { text: "Server" }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
+          Section {
+            key: "server"
+            title: "Server"
+            summary: { root.tickCount; return root.serverSummary() }
+            forced: root.editingConnection || !root.hasServer || (root.service && root.service.connectionError !== "")
 
             Row {
               visible: !root.editingConnection
@@ -379,6 +500,33 @@ Panel {
               }
             }
 
+            // ---- what the stored key can do
+            Row {
+              visible: !root.editingConnection
+              width: parent.width
+              spacing: Style.space(8)
+              Action {
+                text: root.service && root.service.permissionsChecking ? "Checking…" : "Check permissions"
+                enabled: root.hasServer && root.service && !root.service.permissionsChecking
+                onClicked: root.service.checkPermissions()
+              }
+              Caption {
+                width: parent.width - Style.space(150)
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.service && root.service.permissions ? Model.permissionSummary(root.service.permissions)
+                  : "Shows which features this API key can use"
+              }
+            }
+            Column {
+              visible: !root.editingConnection && root.service && root.service.permissions !== null
+              width: parent.width
+              spacing: Style.space(3)
+              Repeater {
+                model: Model.permissionRows(root.service ? root.service.permissions : null)
+                PermissionRow { required property var modelData; row: modelData }
+              }
+            }
+
             Setting {
               label: "Accept self-signed certificate"
               description: "Skips TLS verification for this server. Prefer a CA file below."
@@ -397,11 +545,11 @@ Panel {
           }
 
           // ---- sources
-          SectionHeader { text: "Photos to draw from" }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
+          Section {
+            key: "sources"
+            title: "Photos to draw from"
+            summary: Model.sourceSummary(root.cfg, root.service ? root.service.albums : [])
+            forced: !Model.hasSource(root.cfg)
 
             MultiSelect {
               id: albumSelect
@@ -486,11 +634,10 @@ Panel {
           }
 
           // ---- filters
-          SectionHeader { text: "Filters" }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
+          Section {
+            key: "filters"
+            title: "Filters"
+            summary: Model.filterSummary(root.cfg)
 
             Caption { text: "Filters narrow every source above. With no source ticked they apply to your whole library." }
 
@@ -500,17 +647,19 @@ Panel {
               MultiSelect {
                 id: peopleSelect
                 width: parent.width - loadPeople.width - parent.spacing
+                enabled: !root.service || root.service.can("person.read")
+                opacity: enabled ? 1 : 0.5
                 showLabel: false
                 values: root.cfg.personIds
                 options: root.service ? Model.namedOptions(root.service.people, "") : []
                 placeholderText: "Filter people…"
                 emptyText: root.service && root.service.peopleLoaded ? "No named people" : "Load people (needs person.read)"
-                noSelectionText: "Anyone"
+                noSelectionText: enabled ? "Anyone" : "Key lacks person.read"
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 onChanged: function(values) { root.save({ personIds: values }) }
               }
-              Action { id: loadPeople; text: "People"; enabled: root.hasServer; onClicked: root.service.loadPeople() }
+              Action { id: loadPeople; text: "People"; enabled: root.hasServer && root.service.can("person.read"); onClicked: root.service.loadPeople() }
             }
 
             Row {
@@ -519,17 +668,19 @@ Panel {
               MultiSelect {
                 id: tagSelect
                 width: parent.width - loadTags.width - parent.spacing
+                enabled: !root.service || root.service.can("tag.read")
+                opacity: enabled ? 1 : 0.5
                 showLabel: false
                 values: root.cfg.tagIds
                 options: root.service ? Model.namedOptions(root.service.tags, "") : []
                 placeholderText: "Filter tags…"
                 emptyText: root.service && root.service.tagsLoaded ? "No tags" : "Load tags (needs tag.read)"
-                noSelectionText: "Any tag"
+                noSelectionText: enabled ? "Any tag" : "Key lacks tag.read"
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 onChanged: function(values) { root.save({ tagIds: values }) }
               }
-              Action { id: loadTags; text: "Tags"; enabled: root.hasServer; onClicked: root.service.loadTags() }
+              Action { id: loadTags; text: "Tags"; enabled: root.hasServer && root.service.can("tag.read"); onClicked: root.service.loadTags() }
             }
 
             Choice {
@@ -583,11 +734,10 @@ Panel {
           }
 
           // ---- rotation
-          SectionHeader { text: "Rotation" }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
+          Section {
+            key: "rotation"
+            title: "Rotation"
+            summary: Model.rotationSummary(root.cfg)
 
             Choice {
               id: intervalDropdown
@@ -631,11 +781,10 @@ Panel {
           }
 
           // ---- display
-          SectionHeader { text: "Display" }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
+          Section {
+            key: "display"
+            title: "Display"
+            summary: Model.displaySummary(root.cfg)
 
             Choice {
               id: transitionDropdown
@@ -693,18 +842,24 @@ Panel {
           }
 
           // ---- network
-          SectionHeader { text: "Downloads" }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(8)
+          Section {
+            key: "downloads"
+            title: "Downloads"
+            summary: Model.downloadSummary(root.cfg)
 
             Choice {
               id: qualityDropdown
               label: "Image size"
               value: root.cfg.quality
-              options: Model.QUALITIES
+              options: Model.qualityOptions(root.service ? root.service.permissions : null, root.cfg.quality)
               onChanged: function(v) { root.save({ quality: v }) }
+            }
+            Caption {
+              visible: root.service && !root.service.can("asset.download")
+              text: root.cfg.quality === "original"
+                ? "This key lacks asset.download, so Original downloads will fail — pick Full size or add the permission."
+                : "Original file is hidden: this key lacks asset.download."
+              color: root.cfg.quality === "original" ? root.urgent : root.dim
             }
             Choice {
               id: prefetchDropdown

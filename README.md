@@ -80,10 +80,16 @@ plugin again; your settings are kept.
 Then click the picture icon in the bar:
 
 1. **Server** → *Edit…* — your Immich URL and an API key (permissions below).
+   *Check permissions* lists what the stored key can do, feature by feature;
+   it also runs on its own after every successful connection.
 2. **Photos to draw from** — tick albums, favourites, loose photos, or paste a
    shared link. Narrow with **Filters** if you like.
 3. **Rotation**, **Display** and **Downloads** — interval, order, battery
    behaviour, animation, fit, per-screen photos, lock screen, image size.
+
+Each section collapses to a one-line summary; click its header to open it.
+Sections stay open when they need attention (nothing configured, a
+connection error) and otherwise remember how you left them.
 
 The first photo appears as soon as a source is chosen.
 
@@ -126,6 +132,9 @@ Optional:
 | `user.read` | the panel naming the account the key belongs to (`GET /api/users/me`); without it the key is verified against `/api/albums` |
 | `person.read` | the *People* filter (`GET /api/people`) |
 | `tag.read` | the *Tags* filter (`GET /api/tags`) |
+
+Options a key cannot back are greyed out with the permission they need:
+the *People* and *Tags* filters, and the *Original file* image size.
 
 `GET /api/server/version` is public. Shared links authenticate with their own
 key (`x-immich-share-key`) and need no API key.

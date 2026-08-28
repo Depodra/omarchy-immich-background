@@ -125,6 +125,9 @@ Item {
   property bool peopleLoaded: false
   property var tags: []
   property bool tagsLoaded: false
+  // From `immich.sh permissions`: {id: true|false|null}, or null until run.
+  property var permissions: null
+  property bool permissionsChecking: false
 
   property var pool: null
   readonly property int poolSize: pool && Model.isArray(pool.assets) ? pool.assets.length : 0
@@ -254,6 +257,7 @@ Item {
     albums = []; albumsLoaded = false
     people = []; peopleLoaded = false
     tags = []; tagsLoaded = false
+    permissions = null
     serverVersion = ""
     accountName = ""
   }
@@ -281,12 +285,38 @@ Item {
         root.accountName = String(parsed.name || parsed.email || "")
         root.serverOk()
         root.loadAlbums()
+        root.checkPermissions()
         root.ensureReady()
       } else {
         root.connected = false
         root.connectionError = parsed && parsed.error ? String(parsed.error)
           : (String(stderr.text || "").trim() || "Connection failed")
       }
+    }
+  }
+
+  // Seven cheap requests that tell the panel which features the stored key
+  // can back. Runs after every successful connection check and on demand.
+  function checkPermissions() {
+    if (permsProc.running || settings.serverUrl === "" || !hasApiKey) return
+    permissionsChecking = true
+    permsProc.environment = scriptEnv
+    permsProc.command = [immichScript, "permissions", settings.serverUrl]
+    permsProc.running = true
+  }
+
+  function can(permission) { return Model.permitted(permissions, permission) }
+
+  Process {
+    id: permsProc
+    stdout: StdioCollector { waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(code) {
+      root.permissionsChecking = false
+      var parsed = null
+      try { parsed = JSON.parse(String(stdout.text || "").trim()) } catch (e) { parsed = null }
+      if (code === 0 && parsed && typeof parsed === "object") root.permissions = parsed
+      else root.fail("Permission check failed: " + (String(stderr.text || "").trim() || "no answer"))
     }
   }
 

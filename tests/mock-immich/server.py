@@ -3,7 +3,9 @@
 
     python3 tests/mock-immich/server.py [port]
 
-API key: test-key-123. Shared link key: SHARE123. Generates its own images
+API key: test-key-123. Shared link key: SHARE123. MOCK_DENY=person.read,tag.read
+(comma-separated Immich permissions) answers those endpoints with 403 to
+exercise the permission probe. Generates its own images
 into ./img on first run (needs ImageMagick's `magick`, else solid PNGs).
 """
 import json, os, subprocess, sys, struct, zlib
@@ -29,6 +31,7 @@ ALBUMS = {"a": ("a0000000-0000-4000-8000-00000000000a", "Holidays"), "b": ("b000
 PEOPLE = {"p1": ("c0000000-0000-4000-8000-0000000000p1".replace("p", "0"), "Alice"), "p2": ("c0000000-0000-4000-8000-000000000002", "Bob")}
 PEOPLE["p1"] = ("c0000000-0000-4000-8000-000000000001", "Alice")
 TAGS = {"t1": ("d0000000-0000-4000-8000-000000000001", "beach"), "t2": ("d0000000-0000-4000-8000-000000000002", "city")}
+DENY = set(p for p in os.environ.get("MOCK_DENY", "").split(",") if p)
 COLORS = ["tomato", "steelblue", "seagreen", "goldenrod", "slateblue", "darkorange", "orchid"]
 
 def ensure_images():
@@ -61,6 +64,9 @@ class H(BaseHTTPRequestHandler):
     q = parse_qs(urlparse(self.path).query)
     if allow_share and (self.headers.get("x-immich-share-key") == SHARE or q.get("key", [None])[0] == SHARE): return "share"
     self.send_json({"message": "Invalid API key"}, 401); return None
+  def denied(self, perm):
+    if perm in DENY: self.send_json({"message": "Forbidden", "error": "Forbidden", "statusCode": 403}, 403); return True
+    return False
   def do_GET(self):
     p = urlparse(self.path).path
     if p == "/api/server/version": return self.send_json({"major": 3, "minor": 1, "patch": 0})
@@ -69,6 +75,7 @@ class H(BaseHTTPRequestHandler):
       return self.send_json({"id": "s", "type": "ALBUM", "key": SHARE, "album": {"id": ALBUMS["b"][0], "albumName": "Wallpapers", "assets": [dto(a) for a in ASSETS if a[5] == "b"]}, "assets": []})
     if p.startswith("/api/assets/") and (p.endswith("/thumbnail") or p.endswith("/original")):
       if not self.auth(allow_share=True): return
+      if self.denied("asset.download" if p.endswith("/original") else "asset.view"): return
       aid = p.split("/")[3]
       for a in ASSETS:
         if a[0] == aid:
@@ -79,6 +86,10 @@ class H(BaseHTTPRequestHandler):
               self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
       return self.send_json({"message": "not found"}, 404)
     if not self.auth(): return
+    if p == "/api/users/me" and self.denied("user.read"): return
+    if p == "/api/albums" and self.denied("album.read"): return
+    if p == "/api/people" and self.denied("person.read"): return
+    if p == "/api/tags" and self.denied("tag.read"): return
     if p == "/api/users/me": return self.send_json({"name": "Mock User", "email": "mock@example.com"})
     if p == "/api/albums": return self.send_json([{"id": i, "albumName": n, "assetCount": sum(1 for a in ASSETS if a[5] == k), "shared": k == "b"} for k, (i, n) in ALBUMS.items()])
     if p == "/api/people": return self.send_json({"total": 2, "hidden": 0, "people": [{"id": i, "name": n} for i, n in PEOPLE.values()]})
@@ -86,6 +97,7 @@ class H(BaseHTTPRequestHandler):
     self.send_json({"message": "nope"}, 404)
   def do_POST(self):
     if not self.auth(): return
+    if self.denied("asset.read"): return
     body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0")) or b"{}") or b"{}")
     if urlparse(self.path).path != "/api/search/metadata": return self.send_json({"message": "nope"}, 404)
     sel = list(ASSETS)

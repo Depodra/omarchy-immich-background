@@ -20,6 +20,12 @@ ids() { jq -r '[.assets[].id[7:8]] | join(",")' "$P"; }
 A=a0000000-0000-4000-8000-00000000000a; B=b0000000-0000-4000-8000-00000000000b
 printf 'test-key-123' | "$S/secret.sh" set
 check "check ok"        "$("$S/immich.sh" check "$U" | jq -r .ok)" "true"
+check "permissions all" "$("$S/immich.sh" permissions "$U" | jq -c '[to_entries[].value] | unique')" "[true]"
+MOCK_DENY=asset.download,person.read,tag.read python3 "$here/mock-immich/server.py" "$((port+1))" >"$XDG_STATE_HOME/server2.log" 2>&1 &
+server2=$!; sleep 1
+check "permissions denied" "$("$S/immich.sh" permissions "http://127.0.0.1:$((port+1))" | jq -r '[to_entries[] | select(.value == false) | .key] | join(",")')" "asset.download,person.read,tag.read"
+check "permissions denied still sees assets" "$("$S/immich.sh" permissions "http://127.0.0.1:$((port+1))" | jq -r '"\(.["asset.read"]),\(.["asset.view"])"')" "true,true"
+kill $server2
 check "albums"          "$("$S/immich.sh" albums "$U" | jq -r 'map(.name) | join(",")')" "Holidays,Wallpapers"
 check "people"          "$("$S/immich.sh" people "$U" | jq -r 'map(.name) | join(",")')" "Alice,Bob"
 check "tags"            "$("$S/immich.sh" tags "$U" | jq -r 'map(.name) | join(",")')" "beach,city"

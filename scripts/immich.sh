@@ -5,6 +5,11 @@
 #
 #   immich.sh check  <url>
 #       -> {"ok":true,"version":"3.1.0","name":"...","email":"..."}
+#   immich.sh permissions <url>
+#       -> {"album.read":true,"asset.read":true,"asset.view":true,"asset.download":false,
+#           "user.read":false,"person.read":true,"tag.read":null}
+#          true/false from the server's answer (403 = missing), null when the
+#          probe could not tell (unreachable, or no asset to try a download on).
 #   immich.sh albums <url>     -> [{"id","name","count","shared"}, ...]
 #   immich.sh people <url>     -> [{"id","name"}, ...]           (person.read)
 #   immich.sh tags   <url>     -> [{"id","name"}, ...]           (tag.read)
@@ -74,6 +79,60 @@ api() {
 }
 
 version_string() { jq -r '"\(.major).\(.minor).\(.patch)"' <<<"$1"; }
+
+# Like api, but prints the HTTP status instead of the body and never fails:
+# 000 when the request did not complete. Used by the permission probes, where
+# a 403 is the answer rather than an error.
+api_status() {
+  local key
+  local -a tls
+  mapfile -t tls < <(tls_args)
+  key=$(api_key)
+  API_CFG=$(mktemp)
+  printf 'header = "x-api-key: %s"\nheader = "Accept: application/json"\n' "$key" > "$API_CFG"
+  curl -sS -o /dev/null -w '%{http_code}' --max-time "$CURL_TIMEOUT" --config "$API_CFG" "${tls[@]}" "$@" 2>/dev/null || printf '000'
+  rm -f "$API_CFG"
+  API_CFG=""
+}
+
+# Maps a probe's status to JSON: 2xx yes, 401/403 no, anything else unknown.
+verdict() {
+  case "$1" in
+    2*) printf 'true' ;;
+    401|403) printf 'false' ;;
+    *) printf 'null' ;;
+  esac
+}
+
+# One request per permission the plugin can use. asset.view/asset.download
+# need a real asset id, taken from the search probe; without one they stay
+# null. Only the first byte of the image is asked for.
+cmd_permissions() {
+  local album asset user person tag view download search_resp asset_id
+  url=$(base_url "$1")
+  album=$(verdict "$(api_status "$url/api/albums")")
+  user=$(verdict "$(api_status "$url/api/users/me")")
+  person=$(verdict "$(api_status "$url/api/people?withHidden=false&size=1")")
+  tag=$(verdict "$(api_status "$url/api/tags")")
+  asset_id=""
+  if search_resp=$(api -X POST -H 'Content-Type: application/json' \
+      --data '{"type":"IMAGE","size":1,"page":1}' "$url/api/search/metadata" 2>/dev/null); then
+    asset=true
+    asset_id=$(jq -r '.assets.items[0].id // empty' <<<"$search_resp")
+  else
+    asset=$(verdict "$(api_status -X POST -H 'Content-Type: application/json' \
+      --data '{"type":"IMAGE","size":1,"page":1}' "$url/api/search/metadata")")
+  fi
+  view=null; download=null
+  if [[ -n $asset_id ]]; then
+    view=$(verdict "$(api_status -r 0-0 "$url/api/assets/$asset_id/thumbnail?size=preview")")
+    download=$(verdict "$(api_status -r 0-0 "$url/api/assets/$asset_id/original")")
+  fi
+  jq -nc --argjson album "$album" --argjson asset "$asset" --argjson view "$view" --argjson download "$download" \
+    --argjson user "$user" --argjson person "$person" --argjson tag "$tag" \
+    '{"album.read":$album,"asset.read":$asset,"asset.view":$view,"asset.download":$download,
+      "user.read":$user,"person.read":$person,"tag.read":$tag}'
+}
 
 cmd_check() {
   local version me major minor
@@ -262,11 +321,12 @@ cmd_prune() {
 
 case "${1:-}" in
   check)  cmd_check "${2:-}" ;;
+  permissions) cmd_permissions "${2:-}" ;;
   albums) cmd_albums "${2:-}" ;;
   people) cmd_people "${2:-}" ;;
   tags)   cmd_tags "${2:-}" ;;
   pool)   cmd_pool "${2:-}" "${3:-}" "${4:-}" ;;
   fetch)  cmd_fetch "${2:-}" "${3:-}" "${4:-preview}" "${5:-}" "${6:-}" "${7:-}" ;;
   prune)  cmd_prune "${2:-}" "${3:-30}" ;;
-  *) die "usage: immich.sh check|albums|people|tags|pool|fetch|prune ..." 2 ;;
+  *) die "usage: immich.sh check|permissions|albums|people|tags|pool|fetch|prune ..." 2 ;;
 esac

@@ -42,8 +42,23 @@ var DEFAULTS = {
   cacheKeep: 30,
   poolRefreshHours: 12,
   insecureTls: false,
-  caCertPath: ""
+  caCertPath: "",
+  // ---- panel layout: which collapsible sections are open
+  openSections: []
 }
+
+// Every API permission the plugin can use, in the order the panel lists
+// them, with the feature each one unlocks. `required` ones stop the plugin
+// working at all; the rest only remove an option.
+var PERMISSIONS = [
+  { id: "album.read",     required: true,  feature: "Listing your albums",            without: "Cannot list albums or verify the key" },
+  { id: "asset.read",     required: true,  feature: "Indexing photos from every source and filter", without: "Cannot find any photos" },
+  { id: "asset.view",     required: true,  feature: "Preview and Full size downloads", without: "Cannot download previews" },
+  { id: "asset.download", required: false, feature: "The Original image size",        without: "Original quality unavailable" },
+  { id: "user.read",      required: false, feature: "Naming the account in the panel", without: "Account name not shown" },
+  { id: "person.read",    required: false, feature: "The People filter",              without: "People filter disabled" },
+  { id: "tag.read",       required: false, feature: "The Tags filter",                without: "Tags filter disabled" }
+]
 
 var TRANSITIONS = [
   { value: "fade",  label: "Crossfade" },
@@ -190,8 +205,94 @@ function normalize(raw) {
     cacheKeep: clampInt(src.cacheKeep, d.cacheKeep, 5, 500),
     poolRefreshHours: clampInt(src.poolRefreshHours, d.poolRefreshHours, 1, 720),
     insecureTls: bool(src.insecureTls, d.insecureTls),
-    caCertPath: String(src.caCertPath || "").trim()
+    caCertPath: String(src.caCertPath || "").trim(),
+    openSections: stringList(src.openSections)
   }
+}
+
+// `perms` is the map from `immich.sh permissions` (true/false/null per id)
+// or null before it has run. Unknown reads as allowed so nothing is greyed
+// out on a guess; only a definite false gates a feature.
+function permitted(perms, id) {
+  return !(perms && perms[id] === false)
+}
+
+// Rows for the panel readout: {id, feature, required, state} where state is
+// "yes", "no" or "unknown".
+function permissionRows(perms) {
+  return PERMISSIONS.map(function(p) {
+    var v = perms ? perms[p.id] : null
+    return { id: p.id, feature: p.feature, without: p.without, required: p.required,
+      state: v === true ? "yes" : v === false ? "no" : "unknown" }
+  })
+}
+
+// One line for the Server summary: "" when nothing is missing.
+function permissionSummary(perms) {
+  if (!perms) return ""
+  var missing = PERMISSIONS.filter(function(p) { return perms[p.id] === false })
+  if (missing.length === 0) return "all permissions granted"
+  var required = missing.filter(function(p) { return p.required })
+  if (required.length) return "missing " + required.map(function(p) { return p.id }).join(", ")
+  return missing.length + (missing.length === 1 ? " optional permission" : " optional permissions") + " missing"
+}
+
+// Image-size choices the key can actually fetch. The current value is kept
+// even when it is not permitted so the dropdown still shows what is set.
+function qualityOptions(perms, current) {
+  return QUALITIES.filter(function(q) {
+    return q.value === current || q.value !== "original" || permitted(perms, "asset.download")
+  })
+}
+
+// Section summaries shown while a section is collapsed.
+function shortLabel(label) {
+  return String(label).replace(/\s*\(.*$/, "").toLowerCase()
+}
+
+function sourceSummary(settings, albums) {
+  var parts = []
+  if (settings.albumIds.length) {
+    var names = settings.albumIds.map(function(id) {
+      var a = albums ? findAsset(albums, id) : null
+      return a ? String(a.name) : ""
+    }).filter(function(n) { return n !== "" })
+    parts.push(names.length === settings.albumIds.length && names.length <= 2 ? names.join(", ")
+      : settings.albumIds.length + (settings.albumIds.length === 1 ? " album" : " albums"))
+  }
+  if (settings.includeFavorites) parts.push("favourites")
+  if (settings.notInAlbum) parts.push("loose photos")
+  if (settings.sharedLinks.length) parts.push(settings.sharedLinks.length + (settings.sharedLinks.length === 1 ? " shared link" : " shared links"))
+  return parts.length ? parts.join(" · ") : "nothing selected"
+}
+
+function filterSummary(settings) {
+  var parts = []
+  if (settings.personIds.length) parts.push(settings.personIds.length + (settings.personIds.length === 1 ? " person" : " people"))
+  if (settings.tagIds.length) parts.push(settings.tagIds.length + (settings.tagIds.length === 1 ? " tag" : " tags"))
+  if (settings.minRating > 0) parts.push(settings.minRating + "+ stars")
+  if (settings.takenAfter !== "" || settings.takenBefore !== "")
+    parts.push((settings.takenAfter || "…") + " – " + (settings.takenBefore || "…"))
+  if (settings.landscapeOnly) parts.push("landscape")
+  return parts.length ? parts.join(" · ") : "none"
+}
+
+function rotationSummary(settings) {
+  var parts = [labelFor(INTERVALS, String(settings.intervalMinutes)).toLowerCase(), labelFor(ORDERS, settings.order).toLowerCase()]
+  if (settings.onBattery === "slow") parts.push("slower on battery")
+  else if (settings.onBattery === "pause") parts.push("paused on battery")
+  return parts.join(" · ")
+}
+
+function displaySummary(settings) {
+  var parts = [settings.fillMode === "fit" ? "fit" : "crop", shortLabel(labelFor(TRANSITIONS, settings.transition))]
+  if (settings.kenBurns) parts.push("Ken Burns")
+  if (settings.perMonitor) parts.push("per screen")
+  return parts.join(" · ")
+}
+
+function downloadSummary(settings) {
+  return shortLabel(labelFor(QUALITIES, settings.quality)) + " · " + settings.prefetchCount + " ahead"
 }
 
 // A shared link pasted from Immich: https://host/share/<key>. Returns
