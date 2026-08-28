@@ -146,15 +146,18 @@ cannot do more than read the albums it can see.
 ## How it works
 
 ```
-Panel.qml      bar icon + settings popout           writes  ~/.local/state/immich-background/settings.json
-Service.qml    background layer on every screen,    reads   settings.json (watched), pool.json, state.json
-               fetch queue, rotation timer, cache,  runs    scripts/immich.sh, scripts/secret.sh
-               IPC
-Wallpaper.qml  one layer-shell surface per screen; owns the two-photo crossover
-Photo.qml      one photo: crop, or fit over a soft backdrop; Ken Burns
-Model.js       pure logic: settings, picking, option tables (node-testable)
-scripts/       curl + jq client for the Immich API; keyring wrapper
-tests/         mock Immich server + script test runner
+Panel.qml        bar icon + settings popout           writes  ~/.local/state/immich-background/settings.json
+Service.qml      background layer on every screen,    reads   settings.json (watched), pool.json, state.json
+                 rotation timer, health/backoff, IPC; feeds Engine.js and executes its commands
+Engine.js        the photo pipeline as a pure reducer: step(state, event) -> { state, commands }
+                 (which photo goes on which screen, what to download next, what to remember)
+ImmichClient.qml the only caller of the scripts: two serialised lanes, one result shape
+Wallpaper.qml    one layer-shell surface per screen; owns the two-photo crossover
+Photo.qml        one photo: crop, or fit over a soft backdrop; Ken Burns
+Model.js         pure helpers: settings schema, picking, option tables, summaries
+scripts/         curl + jq client for the Immich API; keyring wrapper
+tests/           mock Immich server + script runner; node:test suites for Model.js and Engine.js
+CONTEXT.md       the vocabulary (pool, target, fetch job, gates, lane, …)
 ```
 
 - The **pool** is the list of candidate assets for the chosen sources and
@@ -193,7 +196,10 @@ quickshell log -p /usr/share/omarchy/shell -t 100
 `tests/mock-immich/server.py` is a small Immich 3.1 stand-in (API key
 `test-key-123`, shared link key `SHARE123`) that generates its own test images;
 `tests/run.sh` drives `scripts/immich.sh` through every source, filter and
-download path against it.
+download path against it, then runs the node suites. `node --test tests/*.test.js`
+runs just those: `engine.test.js` replays scenarios (metered, failed download,
+per-monitor, decode failure, exclude…) against the reducer and asserts the
+commands it returns, with no compositor or server involved.
 
 ## Uninstall
 

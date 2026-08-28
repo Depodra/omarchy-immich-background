@@ -4,17 +4,22 @@ import Quickshell.Io
 import Quickshell.Services.UPower
 import qs.Commons
 import "Model.js" as Model
+import "Engine.js" as Engine
 
 // The background engine. It owns the wallpaper layer on every screen
 // (standing in for Omarchy's own `omarchy.background` service and honouring
 // the same `background` IPC contract, so theme switching keeps working), the
 // pool of candidate photos, the rotation timer, and the on-disk cache.
 //
-// Nothing here polls. The only periodic work is the rotation Timer, which
-// fires once per interval, plus a once-a-minute clock check that notices a
-// resume from sleep. Downloads run one at a time through a queue; the next
-// photos are fetched right after the current ones are shown so a change
-// never waits on the network. Battery state comes from UPower events.
+// Which photo goes where, and what to download next, is decided by
+// Engine.js, a pure reducer: this file feeds it events (settings, pool,
+// screens, fetch results, gates) and executes the commands it returns
+// (fetch, display, persist, prune, removeFile). Everything with a side
+// effect lives here; everything with a decision lives there.
+//
+// The only periodic work is the rotation Timer, a once-a-minute clock check
+// that notices a resume from sleep, and a metered-network poll while
+// rotating. Battery state comes from UPower events.
 Item {
   id: root
 
@@ -74,11 +79,8 @@ Item {
   function applySettings(raw) {
     var next = Model.normalize(raw)
     if (JSON.stringify(next) === JSON.stringify(settings)) return
-    var previous = settings
     settings = next
-    if (Model.poolKey(next) !== Model.poolKey(previous)) { history = []; readyQueue = []; fetchQueue = [] }
-    if (next.quality !== previous.quality) readyQueue = []
-    if (next.perMonitor !== previous.perMonitor && ready && poolSize > 0) Qt.callLater(function() { root.showNext(true) })
+    dispatch({ type: "settingsChanged", settings: next })
     ensureReady()
   }
 
@@ -101,11 +103,36 @@ Item {
   Process { id: settingsWriter }
   Process { id: stateWriter }
 
-  // ------------------------------------------------------------ persisted state
+  // ------------------------------------------------------------ engine
 
-  property var history: []
-  property var excluded: []
-  readonly property int excludedCount: excluded.length
+  property var engine: Engine.initial()
+  readonly property int excludedCount: engine.excluded.length
+
+  function dispatch(event) {
+    var r = Engine.step(engine, event)
+    engine = r.state
+    for (var i = 0; i < r.commands.length; i++) execute(r.commands[i])
+  }
+
+  function execute(c) {
+    switch (c.type) {
+      case "fetch":
+        client.fetch(c.id, settings.quality, cacheDir, c.share, function(r) { root.fetchDone(c, r) })
+        break
+      case "display":
+        display(c)
+        break
+      case "persist":
+        writeJson(stateWriter, statePath, { history: c.history, excluded: c.excluded })
+        break
+      case "prune":
+        client.prune(cacheDir, c.keep, function() { root.refreshCachedFiles() })
+        break
+      case "removeFile":
+        Util.execArgv(["rm", "-f", c.path])
+        break
+    }
+  }
 
   FileView {
     id: stateFile
@@ -113,13 +140,8 @@ Item {
     printErrors: false
     onLoaded: {
       var parsed = Model.parseJson(text()) || {}
-      root.history = Model.stringList(parsed.history)
-      root.excluded = Model.stringList(parsed.excluded)
+      root.dispatch({ type: "stateLoaded", history: parsed.history, excluded: parsed.excluded })
     }
-  }
-
-  function persistState() {
-    writeJson(stateWriter, statePath, { history: history, excluded: excluded })
   }
 
   // ------------------------------------------------------------ status
@@ -151,8 +173,6 @@ Item {
   property int failures: 0
   property string unreachableSince: ""
   property bool metered: false
-  property double meteredCheckedAt: 0
-  property var cachedFiles: []
 
   readonly property bool onBattery: UPower.onBattery
   readonly property bool kenBurnsActive: settings.kenBurns && !onBattery
@@ -163,6 +183,10 @@ Item {
   property bool indexing: false
   readonly property bool busy: client.busy
   readonly property bool networkPaused: metered && settings.pauseOnMetered
+  readonly property bool cacheOnly: networkPaused || unreachableSince !== ""
+  onNetworkPausedChanged: syncGates()
+  onCacheOnlyChanged: syncGates()
+  function syncGates() { dispatch({ type: "gates", download: !networkPaused, cacheOnly: cacheOnly }) }
 
   readonly property string statusText: {
     if (!hasApiKey && keyChecked && !sharedOnly) return "No API key stored"
@@ -208,7 +232,7 @@ Item {
     onTriggered: {
       if (!root.ready) return
       if (Model.poolStale(root.pool, root.settings, Date.now() / 1000)) root.refreshPool(true)
-      else root.pumpFetch()
+      else root.dispatch({ type: "pump" })
     }
   }
 
@@ -375,7 +399,7 @@ Item {
       refreshPool(false)
       return
     }
-    if (poolSize > 0 && currentIds().length === 0 && fetchQueue.length === 0) showNext(true)
+    dispatch({ type: "poolLoaded", pool: pool })
   }
 
   // ------------------------------------------------------------ screens
@@ -386,36 +410,18 @@ Item {
     for (var i = 0; i < list.length; i++) out.push(String(list[i].name))
     return out
   }
-  readonly property var targets: settings.perMonitor && screenNames.length > 0 ? screenNames : ["*"]
+  onScreenNamesChanged: dispatch({ type: "screensChanged", screens: screenNames })
 
-  // What each target is showing: { "*": {path, id} } or one entry per screen.
-  property var assignments: ({})
-  readonly property var primaryAssignment: assignments["*"] || (screenNames.length ? assignments[screenNames[0]] : null) || null
+  // What each target is showing, from the engine: { "*": {path, id} } or one
+  // entry per screen.
+  readonly property var primaryAssignment: Engine.primaryAssignment(engine)
   readonly property string currentPath: primaryAssignment ? String(primaryAssignment.path) : ""
   readonly property string currentAssetId: primaryAssignment ? String(primaryAssignment.id) : ""
   readonly property var currentAsset: currentAssetId !== "" && pool ? Model.findAsset(pool.assets, currentAssetId) : null
   readonly property string currentCaption: Model.caption(currentAsset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) })
   readonly property string currentUrl: Model.photoUrl(settings.serverUrl, currentAsset)
 
-  function currentIds() {
-    var out = []
-    for (var k in assignments) if (assignments[k] && assignments[k].id) out.push(String(assignments[k].id))
-    return out
-  }
-
-  function assignmentFor(screenName) {
-    return assignments["*"] || assignments[screenName] || null
-  }
-
-  function setAssignment(target, path, id) {
-    var next = ({})
-    if (target === "*") next["*"] = { path: path, id: id }
-    else {
-      for (var k in assignments) if (k !== "*") next[k] = assignments[k]
-      next[target] = { path: path, id: id }
-    }
-    assignments = next
-  }
+  function currentIds() { return Engine.currentIds(engine) }
 
   function showOnTarget(target, path, kind, ms) {
     var list = wallpapers.instances
@@ -427,9 +433,7 @@ Item {
   // A surface that has just been created (startup, monitor plugged in)
   // asks for whatever its screen should be showing.
   function syncScreen(surface) {
-    var a = assignmentFor(surface.screenName)
-    if (a && a.path) surface.show(a.path, "none", 0)
-    else if (settings.perMonitor && ready && poolSize > 0) Qt.callLater(function() { root.showNext(true) })
+    dispatch({ type: "screenAttached", screen: surface.screenName })
   }
 
   Variants {
@@ -519,122 +523,33 @@ Item {
 
   function showNext(force) {
     if (!ready || poolSize === 0) { ensureReady(); return }
-    var shownNow = []
-    var avoid = currentIds()
-    for (var t = 0; t < targets.length; t++) {
-      var target = targets[t]
-      var entry = popReady(avoid.concat(shownNow))
-      if (entry) {
-        displayOn(target, entry.path, entry.id)
-        shownNow.push(entry.id)
-        continue
-      }
-      if (networkPaused || unreachableSince !== "") {
-        var cached = pickCached(avoid.concat(shownNow))
-        if (cached) { displayOn(target, cached.path, cached.id); shownNow.push(cached.id); continue }
-      }
-      var id = Model.pickIds(pool.assets, history, excluded, avoid.concat(shownNow), 1, settings.order, Math.random)[0] || ""
-      if (id === "") continue
-      shownNow.push(id)
-      enqueueFetch(id, "show", target)
-    }
+    dispatch({ type: "showNext", force: force === true })
     if (rotateTimer.running) { rotateTimer.restart(); nextChangeAt = Date.now() + rotateTimer.interval }
-    prefetch()
   }
 
-  // ------------------------------------------------------------ fetch queue
+  // ------------------------------------------------------------ downloads
 
-  property var readyQueue: []
-  property var fetchQueue: []
-
-  function popReady(avoid) {
-    for (var i = 0; i < readyQueue.length; i++) {
-      var e = readyQueue[i]
-      if (avoid.indexOf(e.id) !== -1 || excluded.indexOf(e.id) !== -1) continue
-      var next = readyQueue.slice()
-      next.splice(i, 1)
-      readyQueue = next
-      return e
-    }
-    return null
-  }
-
-  function queuedIds() {
-    var out = []
-    for (var i = 0; i < readyQueue.length; i++) out.push(readyQueue[i].id)
-    for (var j = 0; j < fetchQueue.length; j++) out.push(fetchQueue[j].id)
-    return out
-  }
-
-  function enqueueFetch(id, purpose, target) {
-    var next = fetchQueue.slice()
-    next.push({ id: id, purpose: purpose, target: target || "*" })
-    fetchQueue = next
-    pumpFetch()
-  }
-
-  function prefetch() {
-    if (!ready || poolSize < 2 || networkPaused || unreachableSince !== "") return
-    var want = Math.max(settings.prefetchCount, targets.length)
-    var have = readyQueue.length
-    for (var i = 0; i < fetchQueue.length; i++) if (fetchQueue[i].purpose === "next") have++
-    if (have >= want) return
-    var avoid = currentIds().concat(queuedIds())
-    var ids = Model.pickIds(pool.assets, history.concat(queuedIds()), excluded, avoid, want - have, settings.order, Math.random)
-    for (var k = 0; k < ids.length; k++) enqueueFetch(ids[k], "next", "*")
-  }
-
-  function pumpFetch() {
-    if (fetching || fetchQueue.length === 0 || !ready) return
-    if (settings.pauseOnMetered && Date.now() - meteredCheckedAt > 60000) {
-      if (!meteredProc.running) meteredProc.running = true
-      return
-    }
-    if (networkPaused) {
-      // Serve "show" requests from the cache; drop prefetches until unmetered.
-      var pending = fetchQueue.slice()
-      fetchQueue = []
-      for (var i = 0; i < pending.length; i++) {
-        if (pending[i].purpose !== "show") continue
-        var cached = pickCached(currentIds())
-        if (cached) displayOn(pending[i].target, cached.path, cached.id)
-      }
-      return
-    }
-    var job = fetchQueue[0]
-    fetchQueue = fetchQueue.slice(1)
-    var asset = Model.findAsset(pool ? pool.assets : [], job.id)
-    var share = asset && asset.shareUrl && asset.shareKey ? { url: asset.shareUrl, key: asset.shareKey } : null
-    fetching = true
-    client.fetch(job.id, settings.quality, cacheDir, share, function(r) { root.fetched(job, r) })
-  }
-
-  property bool fetching: false
-
-  function fetched(job, r) {
-    fetching = false
-    var path = r.text
-    if (!r.ok || path === "") {
+  function fetchDone(job, r) {
+    if (!r.ok || r.text === "") {
       // A rejected key is not a server outage: no backoff retries.
       if (r.reason === "server" || r.ok) serverFailed("Download failed: " + r.stderr)
       else fail("Download failed: " + r.stderr)
-      // Skip this asset next time round rather than retrying it forever.
-      history = Model.pushHistory(history, job.id, 50)
-      if (job.purpose === "show") {
-        var cached = pickCached(currentIds())
-        if (cached) displayOn(job.target, cached.path, cached.id)
-      }
+      dispatch({ type: "fetchFailed", id: job.id, reason: r.reason })
       return
     }
     lastError = ""
     serverOk()
-    if (job.purpose === "show") displayOn(job.target, path, job.id)
-    else {
-      var next = readyQueue.slice()
-      next.push({ id: job.id, path: path })
-      readyQueue = next
-    }
-    pumpFetch()
+    dispatch({ type: "fetched", id: job.id, path: r.text })
+  }
+
+  // Polled once a minute while rotating so the download gate is current
+  // before a change, not discovered in the middle of one.
+  Timer {
+    interval: 60000
+    repeat: true
+    running: root.rotating && root.settings.pauseOnMetered
+    triggeredOnStart: true
+    onTriggered: if (!meteredProc.running) meteredProc.running = true
   }
 
   // NetworkManager's metered flag: 1 = yes, 3 = guessed yes.
@@ -645,8 +560,6 @@ Item {
     onExited: function(code) {
       var value = String(stdout.text || "").trim().split(/\s+/).pop()
       root.metered = code === 0 && (value === "1" || value === "3")
-      root.meteredCheckedAt = Date.now()
-      root.pumpFetch()
     }
   }
 
@@ -669,38 +582,27 @@ Item {
           var id = Model.assetIdFromPath(p)
           if (p !== "" && id !== "") out.push({ path: p, id: id })
         }
-        root.cachedFiles = out
+        root.dispatch({ type: "cacheListed", files: out })
       }
     }
   }
-
-  // Offline fallback: something already on disk that is not on screen.
-  function pickCached(avoid) {
-    var candidates = cachedFiles.filter(function(f) { return avoid.indexOf(f.id) === -1 && excluded.indexOf(f.id) === -1 })
-    if (candidates.length === 0) return null
-    var fresh = candidates.filter(function(f) { return history.indexOf(f.id) === -1 })
-    var list = fresh.length ? fresh : candidates
-    return list[Math.floor(Math.random() * list.length)] || null
-  }
-
 
   // ------------------------------------------------------------ display
 
-  function displayOn(target, path, assetId) {
-    setAssignment(target, path, assetId)
-    history = Model.pushHistory(history, assetId, 50)
-    persistState()
-    showOnTarget(target, path, settings.transition, settings.transitionMs)
-    var primary = target === "*" || (screenNames.length && target === screenNames[0])
-    if (primary) {
-      if (settings.lockScreen === "follow") linkCurrent(path)
-      if (settings.notifyOnChange) {
-        var asset = Model.findAsset(pool ? pool.assets : [], assetId)
-        var text = Model.caption(asset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) })
-        notify(text ? "Now showing: " + text : "Background changed")
-      }
+  // Executes a display command: photo = a pool photo with the configured
+  // transition, lock-screen link and notification; restore = a surface
+  // catching up silently; external = something outside the plugin chose it.
+  function display(c) {
+    if (c.mode === "restore") { showOnTarget(c.target, c.path, "none", 0); return }
+    if (c.mode === "external") { showOnTarget("*", c.path, c.instant ? "none" : settings.transition, settings.transitionMs); return }
+    showOnTarget(c.target, c.path, settings.transition, settings.transitionMs)
+    if (!c.primary) return
+    if (settings.lockScreen === "follow") linkCurrent(c.path)
+    if (settings.notifyOnChange) {
+      var asset = Model.findAsset(pool ? pool.assets : [], c.id)
+      var text = Model.caption(asset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) })
+      notify(text ? "Now showing: " + text : "Background changed")
     }
-    client.prune(cacheDir, Math.max(settings.cacheKeep, settings.prefetchCount + targets.length + 2), function() { root.refreshCachedFiles() })
   }
 
   // Keep Omarchy's notion of "the current background" pointing at what is on
@@ -726,12 +628,7 @@ Item {
 
   function reportImageError(path, screenName) {
     fail("Could not decode " + Model.fileName(path))
-    var id = Model.assetIdFromPath(path)
-    if (id !== "") {
-      history = Model.pushHistory(history, id, 50)
-      Util.execArgv(["rm", "-f", path])
-      if (currentIds().indexOf(id) !== -1) showNext(true)
-    }
+    dispatch({ type: "decodeFailed", path: path })
   }
 
   function setPaused(value) {
@@ -751,27 +648,18 @@ Item {
   }
 
   function excludeCurrent() {
-    var ids = currentIds()
-    if (ids.length === 0) return
-    var next = excluded.slice()
-    for (var i = 0; i < ids.length; i++) if (next.indexOf(ids[i]) === -1) next.push(ids[i])
-    excluded = next
-    persistState()
-    showNext(true)
+    dispatch({ type: "exclude", ids: currentIds() })
+    if (rotateTimer.running) { rotateTimer.restart(); nextChangeAt = Date.now() + rotateTimer.interval }
   }
 
   function clearExcluded() {
-    excluded = []
-    persistState()
+    dispatch({ type: "clearExcluded" })
   }
 
   // Something outside the plugin chose a background (omarchy-theme-bg-set,
   // a theme change with no albums configured). Show it; rotation carries on.
   function showExternal(path, instant) {
-    path = String(path || "").trim()
-    if (path === "") return
-    assignments = ({ "*": { path: path, id: "" } })
-    showOnTarget("*", path, instant ? "none" : settings.transition, settings.transitionMs)
+    dispatch({ type: "external", path: path, instant: instant === true })
   }
 
   Process {
@@ -785,9 +673,7 @@ Item {
         // Our own cached photo survives a shell restart as the current one.
         var id = Model.assetIdFromPath(path)
         if (id !== "" && path.indexOf(root.cacheDir) === 0) {
-          root.assignments = ({ "*": { path: path, id: id } })
-          root.history = Model.pushHistory(root.history, id, 50)
-          root.showOnTarget("*", path, "none", 0)
+          root.dispatch({ type: "restored", path: path, id: id })
         } else {
           root.showExternal(path, true)
         }
@@ -898,10 +784,10 @@ Item {
   }
 
   onReadyChanged: if (ready) { checkConnection(); ensureReady() }
-  onScreenNamesChanged: if (settings.perMonitor && ready && poolSize > 0) Qt.callLater(function() { root.showNext(true) })
 
   Component.onCompleted: {
     Util.execArgv(["mkdir", "-p", stateDir, cacheDir])
+    dispatch({ type: "screensChanged", screens: screenNames })
     readlinkProc.running = true
   }
 }

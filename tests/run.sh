@@ -51,4 +51,8 @@ p4=$("$S/immich.sh" fetch "" "00000004-0000-4000-8000-000000000004" original "$C
 "$S/secret.sh" clear
 "$S/immich.sh" albums "$U" >/dev/null 2>&1 && check "no key" "0" "3" || check "no key exit 3" "$?" "3"
 "$S/immich.sh" fetch "" "00000006-0000-4000-8000-000000000006" preview "$C" "$U" SHARE123 >/dev/null; check "share fetch needs no key" "$?" "0"
+echo
+if command -v node >/dev/null 2>&1; then
+  node --test "$here/engine.test.js" >"$XDG_STATE_HOME/engine.log" 2>&1 && check "engine scenarios" "0" "0" || { check "engine scenarios" "1" "0"; tail -40 "$XDG_STATE_HOME/engine.log"; }
+fi
 echo; echo "$pass passed, $failn failed"; (( failn == 0 ))
