@@ -125,7 +125,7 @@ The first photo appears as soon as a source is chosen.
 A Hyprland binding for the panel, in `~/.config/hypr/bindings.lua`:
 
 ```lua
-o.bind("SUPER + SHIFT + I", "Immich background", "omarchy shell shell toggle immich-background '{}'")
+o.bind("SUPER + SHIFT + I", "Immich background", "omarchy shell shell toggle io.github.depodra.omarchy-immich-background '{}'")
 ```
 
 ## API key permissions
@@ -231,7 +231,7 @@ Open the panel and choose *Hand the background back to Omarchy…*, or:
 
 ```bash
 omarchy plugin enable omarchy.background
-omarchy plugin remove immich-background
+omarchy plugin remove io.github.depodra.omarchy-immich-background
 rm -rf ~/.cache/immich-background ~/.local/state/immich-background
 secret-tool clear service omarchy-immich-background kind api-key
 ```

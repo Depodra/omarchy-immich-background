@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "immich-background",
+  "id": "io.github.depodra.omarchy-immich-background",
   "name": "Immich Background",
   "version": "0.2.0",
   "author": "Shawn McEwan",

@@ -5,7 +5,9 @@
 // here so it can be reasoned about (and tested with node) without a
 // compositor. ES5 only — this is the QML engine's dialect.
 
-var PLUGIN_ID = "immich-background"
+// Reverse-DNS, as the marketplace asks of third-party plugins. The IPC
+// target stays the short "immich-background" for the command line.
+var PLUGIN_ID = "io.github.depodra.omarchy-immich-background"
 
 var DEFAULTS = {
   serverUrl: "",
