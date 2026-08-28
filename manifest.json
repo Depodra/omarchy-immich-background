@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "immich-background",
+  "name": "Immich Background",
+  "version": "0.1.0",
+  "author": "depodra",
+  "license": "MIT",
+  "description": "Rotates the desktop background through photos from one or more albums on your Immich server, with a choice of change animations and a laptop-friendly power profile.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Immich Background",
+    "description": "Immich server, album selection, rotation interval and change animation for the desktop background.",
+    "category": "Appearance",
+    "aliases": [
+      "immich",
+      "wallpaper",
+      "background",
+      "photos",
+      "slideshow"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
