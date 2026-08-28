@@ -55,8 +55,8 @@ plugin again; your settings are kept.
 Then click the picture icon in the bar:
 
 1. **Server** → *Edit…* — enter your Immich URL and an API key. Create the key
-   in Immich under *Account settings → API keys* with the permissions
-   `album.read`, `asset.read`, `asset.view` and `asset.download`.
+   in Immich under *Account settings → API keys* with the permissions listed
+   under [API key permissions](#api-key-permissions) below.
 2. **Albums** — tick one or more. The list loads from the server once the
    connection succeeds.
 3. **Rotation** and **Animation** — interval, battery behaviour, image size,
@@ -80,6 +80,27 @@ A Hyprland binding for the panel, in `~/.config/hypr/bindings.lua`:
 ```lua
 o.bind("SUPER + SHIFT + I", "Immich background", "omarchy shell shell toggle immich-background '{}'")
 ```
+
+## API key permissions
+
+Create the key in Immich under **Account settings → API keys** and tick only
+these permissions. Each one maps to a single endpoint the plugin calls:
+
+| Permission | Used for |
+|------------|----------|
+| `album.read` | `GET /api/albums` — listing your albums in the panel (and verifying the key) |
+| `asset.read` | `POST /api/search/metadata` — indexing the photos in the chosen albums |
+| `asset.view` | `GET /api/assets/{id}/thumbnail?size=preview\|fullsize` — the *Preview* and *Full size* downloads |
+| `asset.download` | `GET /api/assets/{id}/original` — the *Original* download, and the fallback when a full-size rendition is unavailable |
+
+Optional: `user.read` lets the panel show which account the key belongs to
+(`GET /api/users/me`). Without it the connection check verifies the key
+against `/api/albums` instead. `GET /api/server/version` is public and needs
+no permission.
+
+Nothing is ever written to the server: no upload, update, delete or album
+permission is required, and a key restricted to the four above cannot do more
+than read the albums it can see.
 
 ## How it works
 

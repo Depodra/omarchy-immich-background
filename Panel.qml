@@ -268,7 +268,7 @@ Panel {
               Text {
                 width: parent.width
                 wrapMode: Text.WordWrap
-                text: "Create the key in Immich under Account settings → API keys. It needs album.read, asset.read, asset.view and asset.download."
+                text: "Create the key in Immich under Account settings → API keys with album.read, asset.read, asset.view and asset.download (user.read is optional, it only names the account here)."
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption

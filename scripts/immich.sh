@@ -66,9 +66,14 @@ cmd_check() {
       '{ok:false,error:("Immich \($v) is older than the supported 3.1")}'
     exit 1
   fi
-  me=$(api "$url/api/users/me" 2>/dev/null) \
-    || { jq -nc --arg v "$(jq -r '"\(.major).\(.minor).\(.patch)"' <<<"$version")" \
-          '{ok:false,version:$v,error:"Server reached but the API key was rejected"}'; exit 1; }
+  # /users/me needs user.read, which the plugin does not otherwise use; fall
+  # back to /albums (album.read, required anyway) so a minimal key still works.
+  if ! me=$(api "$url/api/users/me" 2>/dev/null); then
+    me='{}'
+    api "$url/api/albums" >/dev/null 2>&1 \
+      || { jq -nc --arg v "$(jq -r '"\(.major).\(.minor).\(.patch)"' <<<"$version")" \
+            '{ok:false,version:$v,error:"Server reached but the API key was rejected or lacks album.read"}'; exit 1; }
+  fi
   jq -nc --argjson v "$version" --argjson me "$me" \
     '{ok:true,version:"\($v.major).\($v.minor).\($v.patch)",name:($me.name // ""),email:($me.email // "")}'
 }
