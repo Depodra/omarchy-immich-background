@@ -28,7 +28,7 @@ assert.deepStrictEqual(m.pickIds(A, ["1", "2"], [], [], 1, "random", () => 0.5),
 assert.deepStrictEqual(m.pickIds(A, ["1", "2", "3"], [], ["3"], 1, "random", () => 0.9), ["2"])
 assert.deepStrictEqual(m.pickIds(A, [], ["1"], [], 5, "random", () => 0), ["2", "3"])
 assert.deepStrictEqual(m.pickIds(A, ["1"], [], [], 2, "newest", () => 0), ["3", "2"])
-assert.deepStrictEqual(m.pickIds(A, ["1"], [], [], 1, "oldest", () => 0), ["3"])
+assert.deepStrictEqual(m.pickIds(A, ["1"], [], [], 1, "oldest", () => 0), ["2"])
 assert.deepStrictEqual(m.pickIds(A, ["1"], [], ["1"], 3, "oldest", () => 0), ["2", "3", "1"])
 const base = m.normalize({ albumIds: ["a"], landscapeOnly: true })
 assert.strictEqual(m.poolStale({ fetchedAt: 1000, filterKey: "x", assets: [] }, base, 2000), true)
