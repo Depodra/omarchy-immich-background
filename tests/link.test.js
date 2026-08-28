@@ -1,0 +1,91 @@
+// Table-driven tests for Link.js: the server-link transitions and the
+// status ladder that gates() derives from them.
+"use strict"
+const { test } = require("node:test")
+const assert = require("node:assert/strict")
+const { load } = require("./load-qml-js.js")
+const Link = load("Link.js")
+const Model = load("Model.js")
+
+const at = (phase, extra) => Object.assign({ phase, since: "", failures: 0, detail: "" }, extra)
+
+test("transitions", () => {
+  const cases = [
+    ["keyFound from unconfigured", Link.keyFound(Link.initial()), at("checking")],
+    ["keyFound from no-key keeps the note", Link.keyFound(at("no-key", { detail: "x" })), at("checking", { detail: "x" })],
+    ["keyFound while online is a no-op", Link.keyFound(at("online")), at("online")],
+    ["keyLost clears the outage", Link.keyLost(at("unreachable", { since: "10:00", failures: 3 })), at("no-key")],
+    ["checking clears the detail, keeps the outage", Link.checking(at("unreachable", { since: "10:00", failures: 2, detail: "boom" })), at("checking", { since: "10:00", failures: 2 })],
+    ["ok resets everything", Link.ok(at("unreachable", { since: "10:00", failures: 5, detail: "boom" })), at("online")],
+    ["first server failure starts the outage", Link.failed(at("online"), "server", "10:05"), at("unreachable", { since: "10:05", failures: 1 })],
+    ["later server failures keep the first clock", Link.failed(at("unreachable", { since: "10:05", failures: 1 }), "server", "10:09"), at("unreachable", { since: "10:05", failures: 2 })],
+    ["server failure without a key stays no-key", Link.failed(at("no-key"), "server", "10:05"), at("no-key", { since: "10:05", failures: 1 })],
+    ["auth failure means no key", Link.failed(at("online"), "auth", "10:05", "rejected"), at("no-key", { detail: "rejected" })],
+    ["check failure shows the message, counts no outage", Link.failed(at("checking"), "check", "10:05", "Connection refused"), at("unreachable", { detail: "Connection refused" })],
+    ["note only changes the detail", Link.note(at("online"), "Enter the server URL"), at("online", { detail: "Enter the server URL" })]
+  ]
+  for (const [name, got, want] of cases) assert.deepEqual(got, want, name)
+})
+
+test("queries: hasKey, keyChecked, ready", () => {
+  const s = Model.normalize({ serverUrl: "https://x", albumIds: ["a"] })
+  assert.equal(Link.hasKey(Link.initial()), false)
+  assert.equal(Link.keyChecked(Link.initial()), false)
+  assert.equal(Link.hasKey(at("no-key")), false)
+  assert.equal(Link.keyChecked(at("no-key")), true)
+  assert.equal(Link.hasKey(at("checking")), true)
+  assert.equal(Link.ready(at("checking"), s), true)
+  assert.equal(Link.ready(at("no-key"), s), false)
+  assert.equal(Link.ready(at("no-key"), Model.normalize({ sharedLinks: ["https://p/share/k"] })), true, "shared links need no key")
+  assert.equal(Link.ready(at("online"), Model.normalize({ serverUrl: "https://x" })), false, "no source")
+})
+
+// The status ladder: each row is the highest-priority condition present.
+const base = { serverUrl: "https://x", albumIds: ["a"], intervalMinutes: 30 }
+const args = (link, settings, o = {}) => [link, Model.normalize(Object.assign({}, base, settings)),
+  { onBattery: o.onBattery === true }, { metered: o.metered === true }, o.paused === true,
+  { size: o.size === undefined ? 12 : o.size, loaded: o.loaded !== false, indexing: o.indexing === true }]
+const G = (link, settings, o) => Link.gates(...args(link, settings, o))
+const S = (link, settings, o = {}) => Link.statusText(...args(link, settings, o),
+  { now: 1000000, nextChangeAt: o.nextChangeAt === undefined ? 1000000 + 5 * 60000 : o.nextChangeAt })
+
+test("statusText ladder keeps today's wording and priority", () => {
+  const rows = [
+    ["no key beats everything", at("no-key"), {}, { indexing: true, paused: true }, "No API key stored"],
+    ["no key is silent for shared-only", at("no-key"), { serverUrl: "", sharedLinks: ["https://p/share/k"] }, {}, "12 photos · next in 5 min"],
+    ["no server url", at("checking"), { serverUrl: "", albumIds: [] }, {}, "Not configured"],
+    ["server but no source", at("online"), { albumIds: [] }, { indexing: true }, "Choose an album, favourites or a filter"],
+    ["connection error", at("unreachable", { detail: "Connection refused" }), {}, { indexing: true }, "Connection refused"],
+    ["indexing", at("online"), {}, { indexing: true, size: 0, loaded: false }, "Indexing photos…"],
+    ["empty pool", at("online"), {}, { size: 0 }, "No photos match"],
+    ["empty pool not yet loaded", at("online"), {}, { size: 0, loaded: false }, "0 photos"],
+    ["unreachable", at("unreachable", { since: "10:05", failures: 2 }), {}, { paused: true }, "Server unreachable since 10:05 · 12 photos"],
+    ["paused", at("online"), {}, { paused: true, onBattery: true }, "Paused · 12 photos"],
+    ["paused on battery", at("online"), { onBattery: "pause" }, { onBattery: true, metered: true }, "Paused on battery · 12 photos"],
+    ["battery slow still rotates", at("online"), { onBattery: "slow" }, { onBattery: true }, "12 photos · next in 5 min"],
+    ["metered", at("online"), {}, { metered: true }, "Metered connection · showing cached photos"],
+    ["metered but allowed", at("online"), { pauseOnMetered: false }, { metered: true }, "12 photos · next in 5 min"],
+    ["rotating", at("online"), {}, {}, "12 photos · next in 5 min"],
+    ["rotating, change overdue", at("online"), {}, { nextChangeAt: 0 }, "12 photos · next in soon"],
+    ["not rotating: no key checked yet", at("unconfigured"), {}, {}, "12 photos"]
+  ]
+  for (const [name, link, settings, o, want] of rows) assert.equal(S(link, settings, o), want, name)
+})
+
+test("gates: rotate, download, cacheOnly", () => {
+  const online = G(at("online"), {})
+  assert.deepEqual([online.ready, online.rotate, online.download, online.cacheOnly], [true, true, true, false])
+  assert.equal(online.intervalMs, 30 * 60000)
+  const metered = G(at("online"), {}, { metered: true })
+  assert.deepEqual([metered.rotate, metered.download, metered.cacheOnly], [true, false, true])
+  const meteredOk = G(at("online"), { pauseOnMetered: false }, { metered: true })
+  assert.deepEqual([meteredOk.download, meteredOk.cacheOnly], [true, false])
+  const down = G(at("unreachable", { since: "1", failures: 1 }), {})
+  assert.deepEqual([down.rotate, down.download, down.cacheOnly], [true, true, true], "an outage rotates through the cache")
+  assert.equal(G(at("online"), {}, { paused: true }).rotate, false)
+  assert.equal(G(at("online"), {}, { size: 0 }).rotate, false)
+  assert.equal(G(at("online"), { onBattery: "pause" }, { onBattery: true }).rotate, false)
+  assert.equal(G(at("online"), { onBattery: "slow" }, { onBattery: true }).intervalMs, 60 * 60000)
+  assert.equal(G(at("no-key"), {}).rotate, false)
+  assert.equal(G(at("no-key"), { serverUrl: "", sharedLinks: ["https://p/share/k"] }).rotate, true)
+})

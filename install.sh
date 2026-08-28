@@ -12,10 +12,10 @@ plugin_id="immich-background"
 target="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/$plugin_id"
 
 check_model() {
-  command -v node >/dev/null 2>&1 || { echo "node not found; skipping Model.js and Engine.js tests"; return 0; }
-  node --test "$here/tests/model.test.js" "$here/tests/engine.test.js" >/dev/null 2>&1 \
-    || { node --test "$here/tests/model.test.js" "$here/tests/engine.test.js" 2>&1 | tail -40; return 1; }
-  echo "Model.js and Engine.js tests passed"
+  command -v node >/dev/null 2>&1 || { echo "node not found; skipping node tests"; return 0; }
+  node --test "$here"/tests/*.test.js >/dev/null 2>&1 \
+    || { node --test "$here"/tests/*.test.js 2>&1 | tail -40; return 1; }
+  echo "node tests passed"
 }
 
 if [[ ${1:-} == --check ]]; then

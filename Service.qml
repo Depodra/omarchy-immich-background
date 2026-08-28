@@ -5,6 +5,7 @@ import Quickshell.Services.UPower
 import qs.Commons
 import "Model.js" as Model
 import "Engine.js" as Engine
+import "Link.js" as Link
 
 // The background engine. It owns the wallpaper layer on every screen
 // (standing in for Omarchy's own `omarchy.background` service and honouring
@@ -14,8 +15,11 @@ import "Engine.js" as Engine
 // Which photo goes where, and what to download next, is decided by
 // Engine.js, a pure reducer: this file feeds it events (settings, pool,
 // screens, fetch results, gates) and executes the commands it returns
-// (fetch, display, persist, prune, removeFile). Everything with a side
-// effect lives here; everything with a decision lives there.
+// (fetch, display, persist, prune, removeFile). Whether the server is
+// usable, and what to say when it is not, is the `link` value from
+// Link.js, moved through its transitions from ImmichClient results.
+// Everything with a side effect lives here; everything with a decision
+// lives there.
 //
 // The only periodic work is the rotation Timer, a once-a-minute clock check
 // that notices a resume from sleep, and a metered-network poll while
@@ -49,7 +53,6 @@ Item {
   // ------------------------------------------------------------ settings
 
   property var settings: Model.normalize({})
-  readonly property bool settingsComplete: Model.configured(settings)
   readonly property var scriptEnv: ({
     IMMICH_BG_INSECURE: settings.insecureTls ? "1" : "0",
     IMMICH_BG_CACERT: settings.caCertPath
@@ -63,7 +66,7 @@ Item {
     secretPath: root.secretScript
     serverUrl: root.settings.serverUrl
     env: root.scriptEnv
-    onKeyMissing: { root.hasApiKey = false; root.keyChecked = true }
+    onKeyMissing: root.link = Link.keyLost(root.link)
   }
 
   FileView {
@@ -146,12 +149,15 @@ Item {
 
   // ------------------------------------------------------------ status
 
-  property bool hasApiKey: false
-  property bool keyChecked: false
-  property bool connected: false
+  // The server link as one value (see Link.js): phase, outage start,
+  // failure count and the connection error to show. Every "can we use the
+  // server, and why not" question reads `gate`, derived from it.
+  property var link: Link.initial()
+  readonly property bool hasApiKey: Link.hasKey(link)
+  readonly property bool keyChecked: Link.keyChecked(link)
+  readonly property bool hasServer: hasApiKey && settings.serverUrl !== ""
   property string serverVersion: ""
   property string accountName: ""
-  property string connectionError: ""
   property var albums: []
   property bool albumsLoaded: false
   property var people: []
@@ -170,37 +176,29 @@ Item {
   property bool paused: false
   property string lastError: ""
   property double nextChangeAt: 0
-  property int failures: 0
-  property string unreachableSince: ""
   property bool metered: false
+  property bool indexing: false
 
   readonly property bool onBattery: UPower.onBattery
   readonly property bool kenBurnsActive: settings.kenBurns && !onBattery
-  readonly property bool sharedOnly: settings.serverUrl === "" && settings.sharedLinks.length > 0
-  readonly property bool ready: settingsComplete && (hasApiKey || sharedOnly)
-  readonly property int tickMs: Model.intervalMs(settings, onBattery)
-  readonly property bool rotating: rotateTimer.running
-  property bool indexing: false
   readonly property bool busy: client.busy
-  readonly property bool networkPaused: metered && settings.pauseOnMetered
-  readonly property bool cacheOnly: networkPaused || unreachableSince !== ""
-  onNetworkPausedChanged: syncGates()
-  onCacheOnlyChanged: syncGates()
-  function syncGates() { dispatch({ type: "gates", download: !networkPaused, cacheOnly: cacheOnly }) }
 
-  readonly property string statusText: {
-    if (!hasApiKey && keyChecked && !sharedOnly) return "No API key stored"
-    if (!settingsComplete) return settings.serverUrl === "" ? "Not configured" : "Choose an album, favourites or a filter"
-    if (connectionError !== "") return connectionError
-    if (indexing) return "Indexing photos…"
-    if (poolLoaded && poolSize === 0) return "No photos match"
-    if (unreachableSince !== "") return "Server unreachable since " + unreachableSince + " · " + poolSize + " photos"
-    if (paused) return "Paused · " + poolSize + " photos"
-    if (onBattery && settings.onBattery === "pause") return "Paused on battery · " + poolSize + " photos"
-    if (networkPaused) return "Metered connection · showing cached photos"
-    if (rotating) return poolSize + " photos · next in " + Model.formatCountdown(nextChangeAt - Date.now())
-    return poolSize + " photos"
-  }
+  // What the plugin may do right now: { ready, rotate, intervalMs,
+  // download, cacheOnly }. One derivation for the timer, the Engine's
+  // download gate, the status line and the panel.
+  readonly property var poolState: ({ size: poolSize, loaded: poolLoaded, indexing: indexing })
+  readonly property var gate: Link.gates(link, settings, { onBattery: onBattery }, { metered: metered }, paused, poolState)
+  readonly property bool ready: gate.ready
+  readonly property bool rotating: gate.rotate
+  readonly property int tickMs: gate.intervalMs
+  readonly property bool active: ready && !paused && poolSize > 0
+  readonly property string statusText: Link.statusText(link, settings, { onBattery: onBattery }, { metered: metered }, paused, poolState,
+    { now: Date.now(), nextChangeAt: nextChangeAt })
+  readonly property bool downloadGate: gate.download
+  readonly property bool cacheOnly: gate.cacheOnly
+  onDownloadGateChanged: syncGates()
+  onCacheOnlyChanged: syncGates()
+  function syncGates() { dispatch({ type: "gates", download: downloadGate, cacheOnly: cacheOnly }) }
 
   function notify(message) {
     Util.execArgv(["omarchy-notification-send", String(message), "-t", "3000"])
@@ -211,17 +209,18 @@ Item {
     if (lastError !== "") console.warn("immich-background: " + lastError)
   }
 
+  // A server outage: counted for backoff, retried by retryTimer.
   function serverFailed(message) {
-    failures += 1
-    if (unreachableSince === "") unreachableSince = Model.formatClock(new Date())
+    link = Link.failed(link, "server", Model.formatClock(new Date()))
     fail(message)
-    retryTimer.interval = Model.backoffMs(failures)
+    retryTimer.interval = Model.backoffMs(link.failures)
     retryTimer.restart()
   }
 
+  // Any successful server call: check, pool build or download.
   function serverOk() {
-    failures = 0
-    unreachableSince = ""
+    lastError = ""
+    link = Link.ok(link)
     retryTimer.stop()
   }
 
@@ -241,8 +240,7 @@ Item {
   function refreshKeyState() {
     if (pluginDir === "") return
     client.hasKey(function(r) {
-      root.hasApiKey = r.ok
-      root.keyChecked = true
+      root.link = r.ok ? Link.keyFound(root.link) : Link.keyLost(root.link)
       root.ensureReady()
     })
   }
@@ -252,27 +250,25 @@ Item {
   function connect(url, key) {
     var cleanUrl = String(url || "").trim().replace(/\/+$/, "")
     var cleanKey = String(key || "").trim()
-    if (cleanUrl === "") { connectionError = "Enter the server URL"; return }
-    connectionError = ""
+    if (cleanUrl === "") { link = Link.note(link, "Enter the server URL"); return }
+    link = Link.note(link, "")
     if (cleanUrl !== settings.serverUrl) saveSettings({ serverUrl: cleanUrl })
     if (cleanKey !== "") {
       client.storeKey(cleanKey, function(r) {
-        if (!r.ok) { root.connectionError = "Could not store the API key"; return }
-        root.hasApiKey = true
-        root.keyChecked = true
+        if (!r.ok) { root.link = Link.note(root.link, "Could not store the API key"); return }
+        root.link = Link.checking(root.link)
         root.checkConnection()
       })
     } else if (hasApiKey) {
       checkConnection()
     } else {
-      connectionError = "Enter an API key"
+      link = Link.note(link, "Enter an API key")
     }
   }
 
   function forgetKey() {
     client.forgetKey()
-    hasApiKey = false
-    connected = false
+    link = Link.keyLost(link)
     albums = []; albumsLoaded = false
     people = []; peopleLoaded = false
     tags = []; tagsLoaded = false
@@ -285,11 +281,10 @@ Item {
 
   function checkConnection() {
     if (settings.serverUrl === "" || !hasApiKey) return
+    link = Link.checking(link)
     client.check(function(r) {
       var parsed = r.json
       if (parsed && parsed.ok === true) {
-        root.connected = true
-        root.connectionError = ""
         root.serverVersion = String(parsed.version || "")
         root.accountName = String(parsed.name || parsed.email || "")
         root.serverOk()
@@ -297,8 +292,9 @@ Item {
         root.checkPermissions()
         root.ensureReady()
       } else {
-        root.connected = false
-        root.connectionError = parsed && parsed.error ? String(parsed.error) : (r.stderr || "Connection failed")
+        var message = parsed && parsed.error ? String(parsed.error) : (r.stderr || "Connection failed")
+        // A rejected key already moved the link to no-key through keyMissing.
+        root.link = Link.failed(root.link, r.reason === "auth" ? "auth" : "check", "", message)
       }
     })
   }
@@ -383,9 +379,6 @@ Item {
         else root.fail("Could not index photos: " + r.stderr)
         return
       }
-      root.lastError = ""
-      root.connected = true
-      root.connectionError = ""
       root.serverOk()
       poolFile.reload()
     })
@@ -451,7 +444,7 @@ Item {
     id: rotateTimer
     interval: Math.max(60000, root.tickMs)
     repeat: true
-    running: root.ready && !root.paused && root.tickMs > 0 && root.poolSize > 0
+    running: root.gate.rotate
     onTriggered: root.rotateTick()
     onRunningChanged: root.nextChangeAt = running ? Date.now() + interval : 0
     onIntervalChanged: if (running) { restart(); root.nextChangeAt = Date.now() + interval }
@@ -537,7 +530,6 @@ Item {
       dispatch({ type: "fetchFailed", id: job.id, reason: r.reason })
       return
     }
-    lastError = ""
     serverOk()
     dispatch({ type: "fetched", id: job.id, path: r.text })
   }

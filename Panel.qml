@@ -27,10 +27,11 @@ Panel {
   readonly property var cfg: service ? service.settings : Model.normalize({})
   readonly property bool ready: service ? service.ready : false
   readonly property bool serviceMissing: service === null
-  readonly property bool hasServer: service && service.hasApiKey && cfg.serverUrl !== ""
+  readonly property bool hasServer: service ? service.hasServer : false
+  readonly property var link: service ? service.link : ({ phase: "unconfigured", detail: "" })
 
   // Bar icon dims while nothing is configured or rotation is paused.
-  readonly property bool active: ready && service && !service.paused && service.poolSize > 0
+  readonly property bool active: service ? service.active : false
   readonly property color barIconColor: active ? barForeground : Qt.darker(barForeground, 1.55)
 
   property bool editingConnection: false
@@ -51,9 +52,9 @@ Panel {
     if (!service) return ""
     if (cfg.serverUrl === "") return "not configured"
     var host = cfg.serverUrl.replace(/^https?:\/\//, "")
-    if (service.connectionError !== "") return host + " · " + service.connectionError
+    if (link.detail !== "") return host + " · " + link.detail
     if (!service.hasApiKey) return host + " · no API key"
-    if (!service.connected) return host
+    if (link.phase !== "online") return host
     var perms = Model.permissionSummary(service.permissions)
     return host + " · connected" + (perms !== "" && perms !== "all permissions granted" ? " · " + perms : "")
   }
@@ -312,7 +313,7 @@ Panel {
               if (root.serviceMissing) return "Service not loaded — enable the plugin"
               return root.service.statusText
             }
-            detail: root.service && root.service.connected
+            detail: root.service && root.link.phase === "online"
               ? ("Immich " + root.service.serverVersion + (root.service.accountName ? " · " + root.service.accountName : ""))
               : ""
             foreground: root.foreground
@@ -417,7 +418,7 @@ Panel {
             key: "server"
             title: "Server"
             summary: { root.tickCount; return root.serverSummary() }
-            forced: root.editingConnection || !root.hasServer || (root.service && root.service.connectionError !== "")
+            forced: root.editingConnection || !root.hasServer || root.link.detail !== ""
 
             Row {
               visible: !root.editingConnection
@@ -437,10 +438,10 @@ Panel {
                 }
                 Caption {
                   text: root.service
-                    ? (root.service.connectionError !== "" ? root.service.connectionError
+                    ? (root.link.detail !== "" ? root.link.detail
                       : (root.service.hasApiKey ? "API key stored in the keyring" : "No API key stored"))
                     : ""
-                  color: root.service && root.service.connectionError !== "" ? root.urgent : root.dim
+                  color: root.link.detail !== "" ? root.urgent : root.dim
                 }
               }
               Action {
