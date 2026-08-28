@@ -4,45 +4,67 @@
 schedule, with the animation you choose.**
 
 An [Omarchy](https://omarchy.org) shell plugin that rotates the desktop
-background through photos from one or more albums on your
-[Immich](https://immich.app) server. It runs inside the `omarchy-shell` process
-you already have, follows the active theme, and is built to sit quietly on a
-laptop battery.
+background through photos from your [Immich](https://immich.app) server. It
+runs inside the `omarchy-shell` process you already have, follows the active
+theme, and is built to sit quietly on a laptop battery.
 
 ## Features
 
-- **Albums, not folders.** Pick any number of albums — yours or ones shared
-  with you — and the plugin draws a random photo from across all of them. New
-  photos in an album are picked up automatically at the next re-index.
-- **Favourites too.** One toggle adds every photo you have marked as a
-  favourite, wherever it lives, to the pool — or use favourites on their own
-  without picking an album at all.
-- **Your choice of animation.** Crossfade, slide, wipe, zoom, or an instant
-  cut, at the speed you like. Every transition is a plain property animation:
-  no shader effects, no offscreen layers, nothing that keeps the GPU busy once
-  the change is done.
-- **Laptop-friendly.** Nothing polls. One timer fires per interval; the *next*
-  photo is fetched right after the current one is shown, so a change never
-  waits on the network. On battery the plugin can rotate half as often or
-  pause entirely (it listens to UPower rather than reading sysfs). Images are
-  decoded at the screen's pixel size, never at the original's, and the default
-  download is Immich's server-rendered preview rather than a 20 MB original.
-- **Landscape only, if you want.** Portrait shots crop badly on a wide screen;
-  skip them with one toggle. Orientation is read from EXIF, so a rotated
-  photo counts correctly.
-- **Plays nicely with Omarchy.** `omarchy theme set`, `omarchy theme bg set`,
-  the lock screen and the background switcher all keep working: the plugin
-  implements the same `background` IPC contract as the stock renderer and
-  keeps Omarchy's current-background symlink pointing at what is on screen.
-  A theme change simply gets a fresh photo.
-- **Keyring-backed.** The API key lives in your login keyring via
-  `secret-tool`, not in a config file, and is never passed on a command line.
+**Where the photos come from**
+- **Albums** — any number of them, yours or shared with you.
+- **Favourites** — everything you have starred, from anywhere in the library.
+- **Photos not in any album**, and **shared links** someone sent you
+  (`https://…/share/…`), which need no account or API key at all.
+- **Filters** on top of any source: people, tags, minimum star rating, a
+  date range, landscape-only. Filters alone turn the whole library into the
+  source.
+- **Never show again** for a photo you would rather not see, and an order
+  choice: shuffle, newest first, or oldest first.
+
+**How it looks**
+- **Animation** — crossfade, slide, wipe, zoom, or an instant cut, at the
+  speed you like. Every transition is a plain property animation: no shader
+  effects, no offscreen layers.
+- **Fit** — fill the screen (crop), or show the whole photo over a soft
+  backdrop made from a 32 px decode of the same file (a blur without a blur
+  shader).
+- **A different photo on each screen**, optional.
+- **Ken Burns** slow zoom, optional — and only while on mains power.
+- **Lock screen** follows the desktop or keeps a fixed image of your choice.
+- **Notify on change** with where and when the photo was taken, off by default.
+- **Now showing** in the panel: thumbnail, caption, *Open in Immich*, *Copy link*.
+
+**Laptop-friendly**
+- Nothing polls. One timer fires per interval; the next photos are fetched
+  right after the current ones are shown, so a change never waits on the
+  network. A once-a-minute clock check notices a resume from sleep.
+- **On battery** rotate half as often or pause (UPower events, not sysfs).
+- **Only change when the desktop can be seen** — no download while the screen
+  is off or a window is fullscreen.
+- **Metered connections** (NetworkManager's flag) pause downloads and rotate
+  through what is already on disk. **Download ahead** keeps up to 20 photos
+  ready for the train.
+- Images are decoded at the screen's pixel size, never the original's; the
+  default download is Immich's server-rendered preview, not a 20 MB original.
+- A failing server backs off (30 s → 10 min) and the status line says
+  *Server unreachable since 09:12*; cached photos keep rotating meanwhile.
+
+**Plays nicely with Omarchy**
+- `omarchy theme set`, `omarchy theme bg set`, the lock screen and the
+  background switcher keep working: the plugin implements the same
+  `background` IPC contract as the stock renderer and keeps Omarchy's
+  current-background symlink pointing at what is on screen. A theme change
+  simply gets a fresh photo.
+- The API key lives in your login keyring via `secret-tool`, never in a config
+  file, never on a command line. Self-signed servers are supported (CA file or
+  skip verification).
 
 ## Requirements
 
 - Omarchy 4 or newer (Quickshell shell).
 - Immich **3.1 or newer**.
-- `curl`, `jq`, `file`, `secret-tool` — all shipped with Omarchy.
+- `curl`, `jq`, `file`, `secret-tool`, `wl-copy`, `xdg-open` — all shipped
+  with Omarchy.
 
 ## Install
 
@@ -57,16 +79,13 @@ plugin again; your settings are kept.
 
 Then click the picture icon in the bar:
 
-1. **Server** → *Edit…* — enter your Immich URL and an API key. Create the key
-   in Immich under *Account settings → API keys* with the permissions listed
-   under [API key permissions](#api-key-permissions) below.
-2. **Albums** — tick one or more. The list loads from the server once the
-   connection succeeds. *Include favourites* adds your favourited photos from
-   the whole library (and works with no album selected).
-3. **Rotation** and **Animation** — interval, battery behaviour, image size,
-   transition style and duration.
+1. **Server** → *Edit…* — your Immich URL and an API key (permissions below).
+2. **Photos to draw from** — tick albums, favourites, loose photos, or paste a
+   shared link. Narrow with **Filters** if you like.
+3. **Rotation**, **Display** and **Downloads** — interval, order, battery
+   behaviour, animation, fit, per-screen photos, lock screen, image size.
 
-The first photo appears as soon as an album is chosen.
+The first photo appears as soon as a source is chosen.
 
 ### From the keyboard and the command line
 
@@ -74,10 +93,13 @@ The first photo appears as soon as an album is chosen.
 |------|-----|
 | Next photo | double-click the desktop, middle-click the bar icon, `n` in the panel, or `omarchy-shell immich-background next` |
 | Pause / resume | right-click the bar icon, `p` in the panel, or `omarchy-shell immich-background toggle` |
+| Open this photo in Immich | `o` in the panel, or `omarchy-shell immich-background open` |
+| Copy its link | *Copy link* in the panel, or `omarchy-shell immich-background copy` |
+| Never show this photo again | *Never show again*, or `omarchy-shell immich-background exclude` |
 | Theme switcher | right double-click the desktop |
 | Omarchy's own background picker | middle double-click the desktop |
-| Re-index the albums | *Re-index* in the panel, or `omarchy-shell immich-background refreshPool` |
-| Status line | `omarchy-shell immich-background status` |
+| Re-index the sources | *Re-index* in the panel, or `omarchy-shell immich-background refreshPool` |
+| Status / current file / link | `omarchy-shell immich-background status` · `current` · `link` |
 
 A Hyprland binding for the panel, in `~/.config/hypr/bindings.lua`:
 
@@ -88,44 +110,57 @@ o.bind("SUPER + SHIFT + I", "Immich background", "omarchy shell shell toggle imm
 ## API key permissions
 
 Create the key in Immich under **Account settings → API keys** and tick only
-these permissions. Each one maps to a single endpoint the plugin calls:
+what you use. Each permission maps to a single endpoint the plugin calls:
 
 | Permission | Used for |
 |------------|----------|
 | `album.read` | `GET /api/albums` — listing your albums in the panel (and verifying the key) |
-| `asset.read` | `POST /api/search/metadata` — indexing the photos in the chosen albums and, if enabled, your favourites |
+| `asset.read` | `POST /api/search/metadata` — indexing photos from albums, favourites, loose photos and every filter |
 | `asset.view` | `GET /api/assets/{id}/thumbnail?size=preview\|fullsize` — the *Preview* and *Full size* downloads |
 | `asset.download` | `GET /api/assets/{id}/original` — the *Original* download, and the fallback when a full-size rendition is unavailable |
 
-Optional: `user.read` lets the panel show which account the key belongs to
-(`GET /api/users/me`). Without it the connection check verifies the key
-against `/api/albums` instead. `GET /api/server/version` is public and needs
-no permission.
+Optional:
+
+| Permission | Enables |
+|------------|---------|
+| `user.read` | the panel naming the account the key belongs to (`GET /api/users/me`); without it the key is verified against `/api/albums` |
+| `person.read` | the *People* filter (`GET /api/people`) |
+| `tag.read` | the *Tags* filter (`GET /api/tags`) |
+
+`GET /api/server/version` is public. Shared links authenticate with their own
+key (`x-immich-share-key`) and need no API key.
 
 Nothing is ever written to the server: no upload, update, delete or album
-permission is required, and a key restricted to the four above cannot do more
-than read the albums it can see.
+permission is required, and a key restricted to the four required permissions
+cannot do more than read the albums it can see.
 
 ## How it works
 
 ```
 Panel.qml      bar icon + settings popout           writes  ~/.local/state/immich-background/settings.json
-Service.qml    background layer on every screen,    reads   settings.json (watched), pool.json
-               rotation timer, cache, IPC           runs    scripts/immich.sh, scripts/secret.sh
-Wallpaper.qml  one layer-shell surface per screen; owns the two-image crossover
-Model.js       pure logic: settings, picking, option tables (testable without a compositor)
+Service.qml    background layer on every screen,    reads   settings.json (watched), pool.json, state.json
+               fetch queue, rotation timer, cache,  runs    scripts/immich.sh, scripts/secret.sh
+               IPC
+Wallpaper.qml  one layer-shell surface per screen; owns the two-photo crossover
+Photo.qml      one photo: crop, or fit over a soft backdrop; Ken Burns
+Model.js       pure logic: settings, picking, option tables (node-testable)
 scripts/       curl + jq client for the Immich API; keyring wrapper
+tests/         mock Immich server + script test runner
 ```
 
-- The **pool** is the list of candidate asset ids for the chosen albums, built
-  with `POST /api/search/metadata` (paginated, `type: IMAGE`, EXIF for
-  orientation; a second `isFavorite: true` query when favourites are included,
-  de-duplicated by id). It is cached in `pool.json` and rebuilt when the
-  albums, favourites toggle or orientation rule change, or every 12 hours.
-- Each change picks a random id that has not been shown recently, downloads it
-  into `~/.cache/immich-background/` (the newest 30 files are kept), shows it,
-  then prefetches the following one.
-- `preview` downloads Immich's ~1440 px server-side rendition; `fullsize` the
+- The **pool** is the list of candidate assets for the chosen sources and
+  filters, built from `POST /api/search/metadata` (paginated, `type: IMAGE`,
+  EXIF for orientation, date and place; one query per source, one per star
+  level for a minimum rating; `GET /api/shared-links/me` for shared links),
+  de-duplicated by id. It is cached in `pool.json` and rebuilt whenever a
+  source or filter changes, or every 12 hours.
+- Each change picks ids that have not been shown recently (or the next ones in
+  date order), downloads them into `~/.cache/immich-background/` through a
+  one-at-a-time queue, shows them, then tops the queue back up. The newest 30
+  files (or more, if you download further ahead) are kept.
+- `state.json` remembers the recent history and the *never show again* list
+  across restarts.
+- `preview` downloads Immich's ~1440 px rendition; `fullsize` the
   server-rendered full-resolution image (falls back to the original);
   `original` the file as uploaded.
 
@@ -134,18 +169,22 @@ scripts/       curl + jq client for the Immich API; keyring wrapper
 ```bash
 git clone https://github.com/Depodra/omarchy-immich-background.git
 cd omarchy-immich-background
+./install.sh --check  # Model.js smoke test + script tests against the mock server
 ./install.sh          # validates, copies into ~/.config/omarchy/plugins, enables
 ```
 
 The shell hot-reloads plugin code on save when the plugin lives directly under
-`~/.config/omarchy/plugins/` (a symlinked checkout is not watched). Logs:
+`~/.config/omarchy/plugins/` (a symlinked checkout is not watched). A change to
+`Service.qml` is safest applied with `omarchy restart shell`. Logs:
 
 ```bash
 quickshell log -p /usr/share/omarchy/shell -t 100
 ```
 
-`Model.js` is plain ES5 (the QML engine's dialect) and can be exercised with
-node — see the smoke test in `install.sh --check`.
+`tests/mock-immich/server.py` is a small Immich 3.1 stand-in (API key
+`test-key-123`, shared link key `SHARE123`) that generates its own test images;
+`tests/run.sh` drives `scripts/immich.sh` through every source, filter and
+download path against it.
 
 ## Uninstall
 

@@ -1,2 +1,4 @@
 *.bak
 .DS_Store
+tests/mock-immich/img/
+tests/fake-bin/

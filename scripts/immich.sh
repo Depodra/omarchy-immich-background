@@ -5,32 +5,39 @@
 #
 #   immich.sh check  <url>
 #       -> {"ok":true,"version":"3.1.0","name":"...","email":"..."}
-#   immich.sh albums <url>
-#       -> [{"id":..,"name":..,"count":N,"shared":bool}, ...]
-#   immich.sh pool   <url> <album-ids-csv> <landscape 0|1> <out-file> [favorites 0|1]
-#       -> writes {"fetchedAt":epoch,"albumIds":[..],"landscape":bool,"favorites":bool,
-#                  "assets":[{"id":..,"w":..,"h":..}]} to out-file, prints count.
-#          With favorites=1 every favourite image in the library is added to
-#          the album photos (album-ids may then be empty).
-#   immich.sh fetch  <url> <asset-id> <preview|fullsize|original> <cache-dir>
+#   immich.sh albums <url>     -> [{"id","name","count","shared"}, ...]
+#   immich.sh people <url>     -> [{"id","name"}, ...]           (person.read)
+#   immich.sh tags   <url>     -> [{"id","name"}, ...]           (tag.read)
+#   immich.sh pool   <url> <out-file> <filters-json>
+#       -> writes {"fetchedAt","filterKey","assets":[{id,w,h,taken,city,country,name[,shareUrl,shareKey]}]}
+#          and prints the asset count. filters-json is Model.poolFilters().
+#   immich.sh fetch  <url> <asset-id> <preview|fullsize|original> <cache-dir> [share-url share-key]
 #       -> downloads the image into cache-dir, prints the resulting path
+#   immich.sh prune  <cache-dir> <keep>
 #
-# Requires curl and jq (both shipped with Omarchy). Exit codes: 0 ok,
-# 1 request failed, 2 usage, 3 no API key stored.
+# Environment: IMMICH_BG_INSECURE=1 skips TLS verification, IMMICH_BG_CACERT
+# names a CA bundle, IMMICH_BG_TIMEOUT overrides the per-request timeout.
+# Exit codes: 0 ok, 1 request failed, 2 usage, 3 no API key stored.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CURL_TIMEOUT="${IMMICH_BG_TIMEOUT:-20}"
+url=""
 
 die() { echo "immich.sh: $*" >&2; exit "${2:-1}"; }
 
+API_CFG=""
+POOL_TMP=""
+cleanup() { [[ -n ${API_CFG:-} ]] && rm -f "$API_CFG"; [[ -n ${POOL_TMP:-} ]] && rm -f "$POOL_TMP" "$POOL_TMP.next"; return 0; }
+trap cleanup EXIT
+
 base_url() {
-  local url="${1:-}"
-  url="${url%/}"
-  [[ -n $url ]] || die "server URL is empty" 2
-  [[ $url == http://* || $url == https://* ]] || url="https://$url"
-  url="${url%/api}"
-  printf '%s' "$url"
+  local u="${1:-}"
+  u="${u%/}"
+  [[ -n $u ]] || die "server URL is empty" 2
+  [[ $u == http://* || $u == https://* ]] || u="https://$u"
+  u="${u%/api}"
+  printf '%s' "$u"
 }
 
 api_key() {
@@ -39,33 +46,46 @@ api_key() {
   printf '%s' "$key"
 }
 
-# curl with the auth header taken from a temp config file, so the key never
-# appears in the process table.
-API_CFG=""
-cleanup() { [[ -n ${API_CFG:-} ]] && rm -f "$API_CFG"; [[ -n ${POOL_TMP:-} ]] && rm -f "$POOL_TMP" "$POOL_TMP.next"; return 0; }
-trap cleanup EXIT
+tls_args() {
+  [[ ${IMMICH_BG_INSECURE:-0} == 1 ]] && printf '%s\n' "--insecure"
+  [[ -n ${IMMICH_BG_CACERT:-} ]] && printf '%s\n' "--cacert" "$IMMICH_BG_CACERT"
+  return 0
+}
 
+# curl with the auth header taken from a temp config file, so the key never
+# appears in the process table. With SHARE_KEY set, the request authenticates
+# as a shared link instead and needs no API key.
 api() {
-  local key rc=0
-  key=$(api_key)
+  local rc=0 key
+  local -a tls
+  mapfile -t tls < <(tls_args)
+  # A missing key must surface as exit 3, not as a curl 401 later.
+  [[ -n ${SHARE_KEY:-} ]] || key=$(api_key)
   API_CFG=$(mktemp)
-  printf 'header = "x-api-key: %s"\nheader = "Accept: application/json"\n' "$key" > "$API_CFG"
-  if curl -fsSL --max-time "$CURL_TIMEOUT" --config "$API_CFG" "$@"; then rc=0; else rc=$?; fi
+  if [[ -n ${SHARE_KEY:-} ]]; then
+    printf 'header = "x-immich-share-key: %s"\nheader = "Accept: application/json"\n' "$SHARE_KEY" > "$API_CFG"
+  else
+    printf 'header = "x-api-key: %s"\nheader = "Accept: application/json"\n' "$key" > "$API_CFG"
+  fi
+  if curl -fsSL --max-time "$CURL_TIMEOUT" --config "$API_CFG" "${tls[@]}" "$@"; then rc=0; else rc=$?; fi
   rm -f "$API_CFG"
   API_CFG=""
   return "$rc"
 }
 
+version_string() { jq -r '"\(.major).\(.minor).\(.patch)"' <<<"$1"; }
+
 cmd_check() {
-  local url version me major minor
+  local version me major minor
+  local -a tls
+  mapfile -t tls < <(tls_args)
   url=$(base_url "$1")
   # /server/version is unauthenticated: distinguishes a wrong URL from a bad key.
-  version=$(curl -fsSL --max-time "$CURL_TIMEOUT" -H 'Accept: application/json' "$url/api/server/version" 2>/dev/null) \
-    || { jq -nc --arg m "Could not reach $url (is the URL right?)" '{ok:false,error:$m}'; exit 1; }
+  version=$(curl -fsSL --max-time "$CURL_TIMEOUT" "${tls[@]}" -H 'Accept: application/json' "$url/api/server/version" 2>/dev/null) \
+    || { jq -nc --arg m "Could not reach $url (is the URL right? self-signed certificate?)" '{ok:false,error:$m}'; exit 1; }
   major=$(jq -r '.major // 0' <<<"$version"); minor=$(jq -r '.minor // 0' <<<"$version")
   if (( major < 3 || (major == 3 && minor < 1) )); then
-    jq -nc --arg v "$(jq -r '"\(.major).\(.minor).\(.patch)"' <<<"$version")" \
-      '{ok:false,error:("Immich \($v) is older than the supported 3.1")}'
+    jq -nc --arg v "$(version_string "$version")" '{ok:false,error:("Immich \($v) is older than the supported 3.1")}'
     exit 1
   fi
   # /users/me needs user.read, which the plugin does not otherwise use; fall
@@ -73,7 +93,7 @@ cmd_check() {
   if ! me=$(api "$url/api/users/me" 2>/dev/null); then
     me='{}'
     api "$url/api/albums" >/dev/null 2>&1 \
-      || { jq -nc --arg v "$(jq -r '"\(.major).\(.minor).\(.patch)"' <<<"$version")" \
+      || { jq -nc --arg v "$(version_string "$version")" \
             '{ok:false,version:$v,error:"Server reached but the API key was rejected or lacks album.read"}'; exit 1; }
   fi
   jq -nc --argjson v "$version" --argjson me "$me" \
@@ -81,68 +101,132 @@ cmd_check() {
 }
 
 cmd_albums() {
-  local url
   url=$(base_url "$1")
   api "$url/api/albums" | jq -c '[ .[] | {id, name: .albumName, count: (.assetCount // 0), shared: (.shared // false)} ] | sort_by(.name | ascii_downcase)'
 }
 
+cmd_people() {
+  url=$(base_url "$1")
+  api "$url/api/people?withHidden=false&size=1000" \
+    | jq -c '[ (.people // [])[] | select((.name // "") != "") | {id, name} ] | sort_by(.name | ascii_downcase)'
+}
+
+cmd_tags() {
+  url=$(base_url "$1")
+  api "$url/api/tags" | jq -c '[ .[] | {id, name: (.value // .name)} ] | sort_by(.name | ascii_downcase)'
+}
+
+# One asset record per matching image, orientation-corrected, as a jq
+# program fragment shared by every source.
+ASSET_JQ='
+  def dims: (.exifInfo // {}) as $e
+    | (($e.exifImageWidth // 0) | tonumber? // 0) as $w
+    | (($e.exifImageHeight // 0) | tonumber? // 0) as $h
+    | (($e.orientation // "1") | tostring) as $o
+    | if ($o | test("^[5-8]$")) then {w: $h, h: $w} else {w: $w, h: $h} end;
+  def record: {id} + dims + {
+      taken: ((.exifInfo // {}).dateTimeOriginal // .fileCreatedAt // ""),
+      city: ((.exifInfo // {}).city // ""),
+      country: ((.exifInfo // {}).country // ""),
+      name: (.originalFileName // "")
+    };
+  def keep($landscape): select(.type == "IMAGE") | record | select($landscape == 0 or .w == 0 or .w >= .h);
+'
+
 # Walks every page of one /search/metadata query, appending matching images
-# to $tmp. $1 is the JSON filter object (albumIds or isFavorite).
+# to $POOL_TMP. $1 is the JSON object of extra filter fields.
 search_pages() {
-  local filter="$1" landscape="$2" tmp="$3" page body resp
+  local extra="$1" landscape="$2" page body resp
   page=1
   while [[ -n $page ]] && (( page <= 100 )); do
-    body=$(jq -nc --argjson filter "$filter" --argjson page "$page" \
-      '$filter + {type: "IMAGE", withExif: true, size: 1000, page: $page}')
+    body=$(jq -nc --argjson extra "$extra" --argjson page "$page" \
+      '$extra + {type: "IMAGE", withExif: true, size: 1000, page: $page}')
     resp=$(api -X POST -H 'Content-Type: application/json' --data "$body" "$url/api/search/metadata") || die "search failed"
-    jq -c --argjson landscape "$landscape" --slurpfile acc "$tmp" '
-      def dims: (.exifInfo // {}) as $e
-        | (($e.exifImageWidth // 0) | tonumber? // 0) as $w
-        | (($e.exifImageHeight // 0) | tonumber? // 0) as $h
-        | (($e.orientation // "1") | tostring) as $o
-        | if ($o | test("^[5-8]$")) then {w: $h, h: $w} else {w: $w, h: $h} end;
-      $acc[0] + [ .assets.items[]
-        | select(.type == "IMAGE")
-        | {id} + dims
-        | select($landscape == 0 or .w == 0 or .w >= .h) ]' <<<"$resp" > "$tmp.next"
-    mv "$tmp.next" "$tmp"
+    jq -c --argjson landscape "$landscape" --slurpfile acc "$POOL_TMP" "$ASSET_JQ"'
+      $acc[0] + [ .assets.items[] | keep($landscape) ]' <<<"$resp" > "$POOL_TMP.next"
+    mv "$POOL_TMP.next" "$POOL_TMP"
     page=$(jq -r '.assets.nextPage // empty' <<<"$resp")
   done
 }
 
+# A shared link is its own source with its own server and auth. Its assets
+# are tagged with the link so fetch knows how to authenticate.
+shared_link_assets() {
+  local link="$1" landscape="$2" share_url share_key resp
+  share_url=$(sed -E 's#^(https?://[^/]+).*$#\1#' <<<"$link")
+  share_key=$(sed -E 's#^.*/share/([A-Za-z0-9_-]+).*$#\1#' <<<"$link")
+  [[ -n $share_url && -n $share_key && $share_key != "$link" ]] || die "not a shared link: $link" 2
+  local saved_url="$url"
+  url="$share_url"
+  resp=$(SHARE_KEY="$share_key" api "$url/api/shared-links/me") || die "shared link failed: $link"
+  url="$saved_url"
+  jq -c --argjson landscape "$landscape" --arg su "$share_url" --arg sk "$share_key" --slurpfile acc "$POOL_TMP" "$ASSET_JQ"'
+    $acc[0] + [ ((.assets // []) + ((.album // {}).assets // []))[] | keep($landscape) | . + {shareUrl: $su, shareKey: $sk} ]' \
+    <<<"$resp" > "$POOL_TMP.next"
+  mv "$POOL_TMP.next" "$POOL_TMP"
+}
+
 cmd_pool() {
-  local url ids landscape out favorites tmp count
-  url=$(base_url "$1")
-  ids="${2:-}"; landscape="${3:-0}"; out="${4:-}"; favorites="${5:-0}"
-  [[ -n $out ]] || die "pool needs an output file" 2
-  [[ -n $ids || $favorites == 1 ]] || die "pool needs album ids or favorites=1" 2
+  local out filters landscape base count link source extra star min
+  local -a sources ratings
+  [[ -n ${1:-} ]] && url=$(base_url "$1") || url=""
+  out="${2:-}"; filters="${3:-}"
+  [[ -n $out && -n $filters ]] || die "pool needs an output file and a filters object" 2
+  jq -e . <<<"$filters" >/dev/null 2>&1 || die "filters are not valid JSON" 2
+  landscape=$(jq -r 'if .landscapeOnly == true then 1 else 0 end' <<<"$filters")
+  # Filters that apply to every server-side query.
+  base=$(jq -c '{}
+    + (if (.personIds // [] | length) > 0 then {personIds: .personIds} else {} end)
+    + (if (.tagIds // [] | length) > 0 then {tagIds: .tagIds} else {} end)
+    + (if (.takenAfter // "") != "" then {takenAfter: (.takenAfter + "T00:00:00.000Z")} else {} end)
+    + (if (.takenBefore // "") != "" then {takenBefore: (.takenBefore + "T23:59:59.999Z")} else {} end)' <<<"$filters")
+  # Each source is one extra filter object merged onto the base.
+  sources=()
+  if [[ -n $url ]]; then
+    jq -e '(.albumIds // [] | length) > 0' <<<"$filters" >/dev/null && sources+=("$(jq -c '{albumIds: .albumIds}' <<<"$filters")")
+    jq -e '.includeFavorites == true' <<<"$filters" >/dev/null && sources+=('{"isFavorite": true}')
+    jq -e '.notInAlbum == true' <<<"$filters" >/dev/null && sources+=('{"isNotInAlbum": true}')
+    # Filters alone: the whole library, narrowed by them.
+    if (( ${#sources[@]} == 0 )) && jq -e '($base != {}) or ((.minRating // 0) > 0)' --argjson base "$base" <<<"$filters" >/dev/null; then
+      sources+=('{}')
+    fi
+  fi
+  # The API matches an exact rating, so "N stars or more" is one query per level.
+  min=$(jq -r '.minRating // 0' <<<"$filters")
+  ratings=()
+  if (( min > 0 )); then for (( star = min; star <= 5; star++ )); do ratings+=("$star"); done; else ratings=(0); fi
   POOL_TMP=$(mktemp)
-  tmp="$POOL_TMP"
-  printf '[]' > "$tmp"
-  if [[ -n $ids ]]; then
-    search_pages "$(jq -nc --arg ids "$ids" '{albumIds: ($ids | split(",") | map(select(length > 0)))}')" "$landscape" "$tmp"
-  fi
-  if [[ $favorites == 1 ]]; then
-    search_pages '{"isFavorite": true}' "$landscape" "$tmp"
-  fi
-  count=$(jq 'unique_by(.id) | length' "$tmp")
-  jq -c --arg ids "$ids" --argjson landscape "$landscape" --argjson favorites "$favorites" --arg now "$(date +%s)" \
-    '{fetchedAt: ($now | tonumber), albumIds: ($ids | split(",") | map(select(length > 0))), landscape: ($landscape == 1), favorites: ($favorites == 1), assets: unique_by(.id)}' \
-    "$tmp" > "$out.tmp"
+  printf '[]' > "$POOL_TMP"
+  count=0
+  for source in "${sources[@]}"; do
+    for star in "${ratings[@]}"; do
+      extra=$(jq -c --argjson b "$base" --argjson s "$star" '$b + . + (if $s > 0 then {rating: $s} else {} end)' <<<"$source")
+      search_pages "$extra" "$landscape"
+      count=$((count + 1))
+    done
+  done
+  while IFS= read -r link; do
+    [[ -n $link ]] || continue
+    shared_link_assets "$link" "$landscape"
+    count=$((count + 1))
+  done < <(jq -r '(.sharedLinks // [])[]' <<<"$filters")
+  (( count > 0 )) || die "no photo source configured" 2
+  count=$(jq 'unique_by(.id) | length' "$POOL_TMP")
+  jq -c --arg key "$filters" --arg now "$(date +%s)" \
+    '{fetchedAt: ($now | tonumber), filterKey: $key, assets: unique_by(.id)}' "$POOL_TMP" > "$out.tmp"
   mv "$out.tmp" "$out"
   echo "$count"
 }
 
 cmd_fetch() {
-  local url id quality dir tmp mime ext dest
-  url=$(base_url "$1")
-  id="${2:-}"; quality="${3:-preview}"; dir="${4:-}"
+  local id quality dir share_url share_key tmp mime ext dest f
+  id="${2:-}"; quality="${3:-preview}"; dir="${4:-}"; share_url="${5:-}"; share_key="${6:-}"
   [[ -n $id && -n $dir ]] || die "fetch needs an asset id and a cache dir" 2
   [[ $id =~ ^[0-9a-fA-F-]{36}$ ]] || die "asset id does not look like a UUID" 2
+  if [[ -n $share_url && -n $share_key ]]; then url=$(base_url "$share_url"); export SHARE_KEY="$share_key"; else url=$(base_url "$1"); fi
   mkdir -p "$dir"
-  # Already cached under any extension? Reuse it.
   for f in "$dir/$id".*; do
-    [[ -s $f ]] && { printf '%s\n' "$f"; exit 0; }
+    [[ -s $f ]] && { touch "$f"; printf '%s\n' "$f"; exit 0; }
   done
   tmp="$dir/.$id.part"
   case "$quality" in
@@ -167,8 +251,7 @@ cmd_fetch() {
   printf '%s\n' "$dest"
 }
 
-# Keep the cache bounded: newest N files survive. The currently shown image is
-# also the newest-touched one, so it always survives.
+# Keep the cache bounded: newest N files (by last use) survive.
 cmd_prune() {
   local dir keep
   dir="${1:-}"; keep="${2:-30}"
@@ -180,8 +263,10 @@ cmd_prune() {
 case "${1:-}" in
   check)  cmd_check "${2:-}" ;;
   albums) cmd_albums "${2:-}" ;;
-  pool)   cmd_pool "${2:-}" "${3:-}" "${4:-0}" "${5:-}" "${6:-0}" ;;
-  fetch)  cmd_fetch "${2:-}" "${3:-}" "${4:-preview}" "${5:-}" ;;
+  people) cmd_people "${2:-}" ;;
+  tags)   cmd_tags "${2:-}" ;;
+  pool)   cmd_pool "${2:-}" "${3:-}" "${4:-}" ;;
+  fetch)  cmd_fetch "${2:-}" "${3:-}" "${4:-preview}" "${5:-}" "${6:-}" "${7:-}" ;;
   prune)  cmd_prune "${2:-}" "${3:-30}" ;;
-  *) die "usage: immich.sh check|albums|pool|fetch|prune ..." 2 ;;
+  *) die "usage: immich.sh check|albums|people|tags|pool|fetch|prune ..." 2 ;;
 esac

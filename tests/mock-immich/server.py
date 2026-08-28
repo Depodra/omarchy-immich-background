@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Minimal Immich 3.1 API stand-in for exercising the background plugin.
+
+    python3 tests/mock-immich/server.py [port]
+
+API key: test-key-123. Shared link key: SHARE123. Generates its own images
+into ./img on first run (needs ImageMagick's `magick`, else solid PNGs).
+"""
+import json, os, subprocess, sys, struct, zlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse, parse_qs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+IMG = os.path.join(HERE, "img")
+KEY = "test-key-123"
+SHARE = "SHARE123"
+U = "%08x-0000-4000-8000-%012x"
+# id, file, w, h, orientation, album, favorite, rating, taken, city, country, person, tag
+ASSETS = [
+  (U % (1,1), "1", 1920, 1080, "1", "a", True,  5, "2024-03-12T10:00:00.000Z", "Lisbon", "Portugal", "p1", "t1"),
+  (U % (2,2), "2", 1920, 1080, "1", "a", False, 3, "2023-07-01T10:00:00.000Z", "Paris",  "France",   "p1", ""),
+  (U % (3,3), "3", 1080, 1920, "1", "a", True,  0, "2022-01-05T10:00:00.000Z", "",       "",         "",   "t1"),
+  (U % (4,4), "4", 2560, 1440, "1", "b", False, 4, "2025-05-20T10:00:00.000Z", "Oslo",   "Norway",   "p2", ""),
+  (U % (5,5), "5", 1080, 1920, "6", "b", False, 0, "2021-11-11T10:00:00.000Z", "",       "",         "",   ""),
+  (U % (6,6), "6", 1600, 1200, "1", "b", True,  2, "2020-02-02T10:00:00.000Z", "Rome",   "Italy",    "p2", "t2"),
+  (U % (7,7), "7", 1920, 1080, "1", "",  False, 0, "2019-09-09T10:00:00.000Z", "",       "",         "",   ""),   # not in any album
+]
+ALBUMS = {"a": ("a0000000-0000-4000-8000-00000000000a", "Holidays"), "b": ("b0000000-0000-4000-8000-00000000000b", "Wallpapers")}
+PEOPLE = {"p1": ("c0000000-0000-4000-8000-0000000000p1".replace("p", "0"), "Alice"), "p2": ("c0000000-0000-4000-8000-000000000002", "Bob")}
+PEOPLE["p1"] = ("c0000000-0000-4000-8000-000000000001", "Alice")
+TAGS = {"t1": ("d0000000-0000-4000-8000-000000000001", "beach"), "t2": ("d0000000-0000-4000-8000-000000000002", "city")}
+COLORS = ["tomato", "steelblue", "seagreen", "goldenrod", "slateblue", "darkorange", "orchid"]
+
+def ensure_images():
+  os.makedirs(IMG, exist_ok=True)
+  for a, color in zip(ASSETS, COLORS):
+    path = os.path.join(IMG, a[1] + ".jpg")
+    if os.path.exists(path): continue
+    try:
+      subprocess.run(["magick", "-size", "%dx%d" % (a[2], a[3]), "gradient:%s-black" % color, "-gravity", "center",
+                      "-pointsize", "120", "-fill", "white", "-annotate", "0", "photo " + a[1], path], check=True)
+    except Exception:
+      # Tiny valid PNG so the pipeline still runs without ImageMagick.
+      raw = b"".join(b"\x00" + b"\x80\x80\x80" * 4 for _ in range(4))
+      def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+      png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+      open(path.replace(".jpg", ".png"), "wb").write(png)
+
+def dto(a):
+  return {"id": a[0], "type": "IMAGE", "originalFileName": a[1] + ".jpg", "isFavorite": a[6],
+          "exifInfo": {"exifImageWidth": a[2], "exifImageHeight": a[3], "orientation": a[4],
+                       "dateTimeOriginal": a[8], "city": a[9] or None, "country": a[10] or None, "rating": a[7]}}
+
+class H(BaseHTTPRequestHandler):
+  def log_message(self, f, *args): sys.stderr.write("%s %s\n" % (self.command, self.path))
+  def send_json(self, obj, code=200):
+    b = json.dumps(obj).encode(); self.send_response(code)
+    self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+  def auth(self, allow_share=False):
+    if self.headers.get("x-api-key") == KEY: return "key"
+    q = parse_qs(urlparse(self.path).query)
+    if allow_share and (self.headers.get("x-immich-share-key") == SHARE or q.get("key", [None])[0] == SHARE): return "share"
+    self.send_json({"message": "Invalid API key"}, 401); return None
+  def do_GET(self):
+    p = urlparse(self.path).path
+    if p == "/api/server/version": return self.send_json({"major": 3, "minor": 1, "patch": 0})
+    if p == "/api/shared-links/me":
+      if not self.auth(allow_share=True): return
+      return self.send_json({"id": "s", "type": "ALBUM", "key": SHARE, "album": {"id": ALBUMS["b"][0], "albumName": "Wallpapers", "assets": [dto(a) for a in ASSETS if a[5] == "b"]}, "assets": []})
+    if p.startswith("/api/assets/") and (p.endswith("/thumbnail") or p.endswith("/original")):
+      if not self.auth(allow_share=True): return
+      aid = p.split("/")[3]
+      for a in ASSETS:
+        if a[0] == aid:
+          for ext in ("jpg", "png"):
+            f = os.path.join(IMG, a[1] + "." + ext)
+            if os.path.exists(f):
+              data = open(f, "rb").read(); self.send_response(200); self.send_header("Content-Type", "image/" + ("jpeg" if ext == "jpg" else "png"))
+              self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
+      return self.send_json({"message": "not found"}, 404)
+    if not self.auth(): return
+    if p == "/api/users/me": return self.send_json({"name": "Mock User", "email": "mock@example.com"})
+    if p == "/api/albums": return self.send_json([{"id": i, "albumName": n, "assetCount": sum(1 for a in ASSETS if a[5] == k), "shared": k == "b"} for k, (i, n) in ALBUMS.items()])
+    if p == "/api/people": return self.send_json({"total": 2, "hidden": 0, "people": [{"id": i, "name": n} for i, n in PEOPLE.values()]})
+    if p == "/api/tags": return self.send_json([{"id": i, "value": n, "name": n} for i, n in TAGS.values()])
+    self.send_json({"message": "nope"}, 404)
+  def do_POST(self):
+    if not self.auth(): return
+    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0")) or b"{}") or b"{}")
+    if urlparse(self.path).path != "/api/search/metadata": return self.send_json({"message": "nope"}, 404)
+    sel = list(ASSETS)
+    if body.get("albumIds"):
+      keys = [k for k, (i, n) in ALBUMS.items() if i in set(body["albumIds"])]; sel = [a for a in sel if a[5] in keys]
+    if body.get("isFavorite"): sel = [a for a in sel if a[6]]
+    if body.get("isNotInAlbum"): sel = [a for a in sel if a[5] == ""]
+    if body.get("personIds"):
+      pids = set(body["personIds"]); sel = [a for a in sel if a[11] and PEOPLE[a[11]][0] in pids]
+    if body.get("tagIds"):
+      tids = set(body["tagIds"]); sel = [a for a in sel if a[12] and TAGS[a[12]][0] in tids]
+    if body.get("rating") is not None: sel = [a for a in sel if a[7] == int(body["rating"])]
+    if body.get("takenAfter"): sel = [a for a in sel if a[8] >= body["takenAfter"]]
+    if body.get("takenBefore"): sel = [a for a in sel if a[8] <= body["takenBefore"]]
+    items = [dto(a) for a in sel]
+    page = int(body.get("page") or 1); size = 2  # tiny pages to exercise pagination
+    chunk = items[(page - 1) * size:page * size]; nxt = str(page + 1) if page * size < len(items) else None
+    self.send_json({"albums": {"total": 0, "count": 0, "items": [], "facets": []},
+                    "assets": {"total": len(items), "count": len(chunk), "items": chunk, "facets": [], "nextPage": nxt}})
+
+if __name__ == "__main__":
+  ensure_images()
+  port = int(sys.argv[1]) if len(sys.argv) > 1 else 2283
+  HTTPServer(("127.0.0.1", port), H).serve_forever()

@@ -27,6 +27,7 @@ Panel {
   readonly property var cfg: service ? service.settings : Model.normalize({})
   readonly property bool ready: service ? service.ready : false
   readonly property bool serviceMissing: service === null
+  readonly property bool hasServer: service && service.hasApiKey && cfg.serverUrl !== ""
 
   // Bar icon dims while nothing is configured or rotation is paused.
   readonly property bool active: ready && service && !service.paused && service.poolSize > 0
@@ -45,9 +46,9 @@ Panel {
     controller.show()
     if (service) {
       service.refreshKeyState()
-      if (service.ready && !service.albumsLoaded) service.loadAlbums()
+      if (hasServer && !service.albumsLoaded) service.loadAlbums()
     }
-    editingConnection = !ready
+    editingConnection = !ready && cfg.sharedLinks.length === 0
     urlField.text = cfg.serverUrl
     keyField.text = ""
   }
@@ -66,6 +67,21 @@ Panel {
     editingConnection = false
   }
 
+  function addSharedLink() {
+    var parsed = Model.parseSharedLink(shareField.text)
+    if (!parsed) { shareError.visible = true; return }
+    shareError.visible = false
+    var next = cfg.sharedLinks.slice()
+    var clean = parsed.url + "/share/" + parsed.key
+    if (next.indexOf(clean) === -1) next.push(clean)
+    save({ sharedLinks: next })
+    shareField.text = ""
+  }
+
+  function removeSharedLink(link) {
+    save({ sharedLinks: cfg.sharedLinks.filter(function(l) { return l !== link }) })
+  }
+
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -73,12 +89,12 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: ""
+    text: ""
     tooltipText: root.service ? root.service.statusText : "Immich background"
     slotSize: Style.bar.statusSlot
     onPressed: function(b) {
       if (!root.service) { root.toggle(); return }
-      if (b === Qt.MiddleButton) root.service.showNext()
+      if (b === Qt.MiddleButton) root.service.showNext(true)
       else if (b === Qt.RightButton) root.service.setPaused(!root.service.paused)
       else root.toggle()
     }
@@ -92,6 +108,35 @@ Panel {
     onTriggered: root.tickCount++
   }
 
+  component SectionHeader: PanelSectionHeader {
+    foreground: root.dim
+    fontFamily: root.fontFamily
+  }
+
+  component Setting: Toggle {
+    width: parent ? parent.width : implicitWidth
+    foreground: root.foreground
+    fontFamily: root.fontFamily
+  }
+
+  component Choice: Dropdown {
+    width: parent ? parent.width : implicitWidth
+    fontFamily: root.fontFamily
+  }
+
+  component Caption: Text {
+    width: parent ? parent.width : implicitWidth
+    wrapMode: Text.WordWrap
+    color: root.dim
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+  }
+
+  component Action: Button {
+    bordered: true
+    foreground: root.foreground
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: button
@@ -99,21 +144,26 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(460))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(680))
+    contentWidth: panel.fittedContentWidth(Style.space(480))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(720))
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: urlField.activeFocus || keyField.activeFocus
-        || albumSelect.popupOpen || intervalDropdown.popupOpen || transitionDropdown.popupOpen
-        || durationDropdown.popupOpen || qualityDropdown.popupOpen || batteryDropdown.popupOpen
+      blocked: urlField.activeFocus || keyField.activeFocus || shareField.activeFocus
+        || afterField.activeFocus || beforeField.activeFocus || caField.activeFocus
+        || albumSelect.popupOpen || peopleSelect.popupOpen || tagSelect.popupOpen
+        || intervalDropdown.popupOpen || orderDropdown.popupOpen || batteryDropdown.popupOpen
+        || transitionDropdown.popupOpen || durationDropdown.popupOpen || fillDropdown.popupOpen
+        || lockDropdown.popupOpen || qualityDropdown.popupOpen || prefetchDropdown.popupOpen
+        || ratingDropdown.popupOpen
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (!root.service) return
-        if (t === "n" || t === "N") root.service.showNext()
+        if (t === "n" || t === "N") root.service.showNext(true)
         else if (t === "p" || t === "P") root.service.setPaused(!root.service.paused)
+        else if (t === "o" || t === "O") root.service.openCurrent()
       }
 
       Flickable {
@@ -148,7 +198,7 @@ Panel {
             fontFamily: root.fontFamily
             iconComponent: Component {
               Text {
-                text: ""
+                text: ""
                 color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.display
@@ -169,7 +219,6 @@ Panel {
               anchors.fill: parent
               anchors.margins: Style.space(8)
               spacing: Style.space(6)
-
               Text {
                 width: parent.width
                 wrapMode: Text.WordWrap
@@ -178,17 +227,72 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
               }
-              Button {
-                text: "Let Immich draw the background"
-                bordered: true
-                foreground: root.foreground
-                onClicked: root.service.takeOver()
+              Action { text: "Let Immich draw the background"; onClicked: root.service.takeOver() }
+            }
+          }
+
+          // ---- now showing
+          Column {
+            visible: root.service && root.service.currentAssetId !== ""
+            width: parent.width
+            spacing: Style.space(8)
+
+            SectionHeader { text: "Now showing" }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(10)
+
+              Rectangle {
+                width: Style.space(120)
+                height: Style.space(68)
+                color: "transparent"
+                border.width: Style.normalBorderWidth
+                border.color: Style.normalBorderColor
+                radius: Style.cornerRadius
+                clip: true
+                Image {
+                  anchors.fill: parent
+                  anchors.margins: 1
+                  source: root.service && root.service.currentPath !== "" ? Util.fileUrl(root.service.currentPath) : ""
+                  sourceSize: Qt.size(240, 136)
+                  fillMode: Image.PreserveAspectCrop
+                  asynchronous: true
+                  cache: false
+                }
               }
+
+              Column {
+                width: parent.width - Style.space(130)
+                spacing: Style.space(4)
+                anchors.verticalCenter: parent.verticalCenter
+                Text {
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: root.service ? (root.service.currentCaption || root.service.currentAssetId) : ""
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                }
+                Caption {
+                  text: root.service && root.service.currentAsset ? String(root.service.currentAsset.name || "")
+                    + (root.cfg.perMonitor && root.service.screenNames.length > 1 ? " · one photo per screen" : "") : ""
+                }
+              }
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+              Action { text: "Next"; onClicked: root.service.showNext(true) }
+              Action { text: "Open in Immich…"; enabled: root.service && root.service.currentUrl !== ""; onClicked: root.service.openCurrent() }
+              Action { text: "Copy link"; enabled: root.service && root.service.currentUrl !== ""; onClicked: root.service.copyCurrentLink() }
+              Button { text: "Never show again"; foreground: root.urgent; onClicked: root.service.excludeCurrent() }
             }
           }
 
           // ---- connection
-          PanelSectionHeader { text: "Server"; foreground: root.dim; fontFamily: root.fontFamily }
+          SectionHeader { text: "Server" }
 
           Column {
             width: parent.width
@@ -210,24 +314,18 @@ Panel {
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
                 }
-                Text {
-                  width: parent.width
-                  wrapMode: Text.WordWrap
+                Caption {
                   text: root.service
                     ? (root.service.connectionError !== "" ? root.service.connectionError
                       : (root.service.hasApiKey ? "API key stored in the keyring" : "No API key stored"))
                     : ""
                   color: root.service && root.service.connectionError !== "" ? root.urgent : root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
                 }
               }
-              Button {
+              Action {
                 id: editButton
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Edit…"
-                bordered: true
-                foreground: root.foreground
                 onClicked: {
                   urlField.text = root.cfg.serverUrl
                   keyField.text = ""
@@ -265,28 +363,13 @@ Panel {
                   else if (event.key === Qt.Key_Escape) { root.editingConnection = false; event.accepted = true }
                 }
               }
-              Text {
-                width: parent.width
-                wrapMode: Text.WordWrap
-                text: "Create the key in Immich under Account settings → API keys with album.read, asset.read, asset.view and asset.download (user.read is optional, it only names the account here)."
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
+              Caption {
+                text: "Create the key in Immich under Account settings → API keys with album.read, asset.read, asset.view and asset.download. Optional: user.read (names the account), person.read and tag.read (filters)."
               }
               Row {
                 spacing: Style.space(8)
-                Button {
-                  text: "Connect"
-                  bordered: true
-                  foreground: root.foreground
-                  enabled: urlField.text.trim() !== ""
-                  onClicked: root.connectNow()
-                }
-                Button {
-                  text: "Cancel"
-                  foreground: root.foreground
-                  onClicked: root.editingConnection = false
-                }
+                Action { text: "Connect"; enabled: urlField.text.trim() !== ""; onClicked: root.connectNow() }
+                Button { text: "Cancel"; foreground: root.foreground; onClicked: root.editingConnection = false }
                 Button {
                   visible: root.service && root.service.hasApiKey
                   text: "Forget key"
@@ -295,10 +378,26 @@ Panel {
                 }
               }
             }
+
+            Setting {
+              label: "Accept self-signed certificate"
+              description: "Skips TLS verification for this server. Prefer a CA file below."
+              checked: root.cfg.insecureTls
+              onClicked: root.save({ insecureTls: !root.cfg.insecureTls })
+            }
+            TextField {
+              id: caField
+              width: parent.width
+              placeholderText: "CA certificate file (optional), e.g. /etc/ssl/certs/home-ca.pem"
+              text: root.cfg.caCertPath
+              foreground: root.foreground
+              font.family: root.fontFamily
+              onEditingFinished: if (text.trim() !== root.cfg.caCertPath) root.save({ caCertPath: text.trim() })
+            }
           }
 
-          // ---- albums
-          PanelSectionHeader { text: "Albums"; foreground: root.dim; fontFamily: root.fontFamily }
+          // ---- sources
+          SectionHeader { text: "Photos to draw from" }
 
           Column {
             width: parent.width
@@ -312,7 +411,7 @@ Panel {
               options: root.service ? Model.albumOptions(root.service.albums) : []
               placeholderText: "Filter albums…"
               emptyText: root.service && root.service.albumsLoaded ? "No albums on this server" : "Connect to load albums"
-              noSelectionText: root.cfg.includeFavorites ? "Favourites only (no albums)" : "Choose one or more albums"
+              noSelectionText: root.cfg.includeFavorites || root.cfg.notInAlbum ? "No albums (other sources selected)" : "Choose one or more albums"
               foreground: root.foreground
               fontFamily: root.fontFamily
               onChanged: function(values) { root.save({ albumIds: values }) }
@@ -320,128 +419,311 @@ Panel {
 
             Row {
               spacing: Style.space(8)
-              Button {
+              Action {
                 text: root.service && root.service.albumsLoaded ? "Reload albums" : "Load albums"
-                bordered: true
-                foreground: root.foreground
-                enabled: root.service && root.service.hasApiKey && root.cfg.serverUrl !== ""
+                enabled: root.hasServer
                 onClicked: root.service.loadAlbums()
               }
-              Text {
+              Caption {
+                width: implicitWidth
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.cfg.albumIds.length === 0 ? ""
                   : root.cfg.albumIds.length + (root.cfg.albumIds.length === 1 ? " album" : " albums") + " selected"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
               }
             }
 
-            Toggle {
-              width: parent.width
+            Setting {
               label: "Include favourites"
               description: "Add every photo you have marked as a favourite, from any album"
               checked: root.cfg.includeFavorites
-              foreground: root.foreground
-              fontFamily: root.fontFamily
               onClicked: root.save({ includeFavorites: !root.cfg.includeFavorites })
             }
 
-            Toggle {
+            Setting {
+              label: "Include photos not in any album"
+              description: "The loose photos in your library"
+              checked: root.cfg.notInAlbum
+              onClicked: root.save({ notInAlbum: !root.cfg.notInAlbum })
+            }
+
+            Caption { text: "Shared links — paste a link someone sent you (https://…/share/…). No account or API key is needed for these." }
+
+            Row {
               width: parent.width
+              spacing: Style.space(6)
+              TextField {
+                id: shareField
+                width: parent.width - addShare.width - parent.spacing
+                placeholderText: "https://photos.example.com/share/AbC123…"
+                foreground: root.foreground
+                font.family: root.fontFamily
+                Keys.onPressed: function(event) {
+                  if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { root.addSharedLink(); event.accepted = true }
+                }
+              }
+              Action { id: addShare; text: "Add"; enabled: shareField.text.trim() !== ""; onClicked: root.addSharedLink() }
+            }
+            Caption { id: shareError; visible: false; text: "That does not look like an Immich shared link."; color: root.urgent }
+
+            Repeater {
+              model: root.cfg.sharedLinks
+              Row {
+                required property string modelData
+                width: column.width
+                spacing: Style.space(6)
+                Text {
+                  width: parent.width - removeShare.width - parent.spacing
+                  elide: Text.ElideMiddle
+                  text: modelData
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+                Button { id: removeShare; text: "Remove"; foreground: root.urgent; onClicked: root.removeSharedLink(modelData) }
+              }
+            }
+          }
+
+          // ---- filters
+          SectionHeader { text: "Filters" }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+
+            Caption { text: "Filters narrow every source above. With no source ticked they apply to your whole library." }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+              MultiSelect {
+                id: peopleSelect
+                width: parent.width - loadPeople.width - parent.spacing
+                showLabel: false
+                values: root.cfg.personIds
+                options: root.service ? Model.namedOptions(root.service.people, "") : []
+                placeholderText: "Filter people…"
+                emptyText: root.service && root.service.peopleLoaded ? "No named people" : "Load people (needs person.read)"
+                noSelectionText: "Anyone"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onChanged: function(values) { root.save({ personIds: values }) }
+              }
+              Action { id: loadPeople; text: "People"; enabled: root.hasServer; onClicked: root.service.loadPeople() }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+              MultiSelect {
+                id: tagSelect
+                width: parent.width - loadTags.width - parent.spacing
+                showLabel: false
+                values: root.cfg.tagIds
+                options: root.service ? Model.namedOptions(root.service.tags, "") : []
+                placeholderText: "Filter tags…"
+                emptyText: root.service && root.service.tagsLoaded ? "No tags" : "Load tags (needs tag.read)"
+                noSelectionText: "Any tag"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onChanged: function(values) { root.save({ tagIds: values }) }
+              }
+              Action { id: loadTags; text: "Tags"; enabled: root.hasServer; onClicked: root.service.loadTags() }
+            }
+
+            Choice {
+              id: ratingDropdown
+              label: "Minimum rating"
+              value: String(root.cfg.minRating)
+              options: Model.RATINGS
+              onChanged: function(v) { root.save({ minRating: parseInt(v, 10) }) }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+              TextField {
+                id: afterField
+                width: (parent.width - parent.spacing) / 2
+                placeholderText: "Taken after (YYYY-MM-DD)"
+                text: root.cfg.takenAfter
+                foreground: root.foreground
+                font.family: root.fontFamily
+                onEditingFinished: root.save({ takenAfter: text.trim() })
+              }
+              TextField {
+                id: beforeField
+                width: (parent.width - parent.spacing) / 2
+                placeholderText: "Taken before (YYYY-MM-DD)"
+                text: root.cfg.takenBefore
+                foreground: root.foreground
+                font.family: root.fontFamily
+                onEditingFinished: root.save({ takenBefore: text.trim() })
+              }
+            }
+
+            Setting {
               label: "Landscape photos only"
               description: "Skip portrait shots, which crop badly on a wide screen"
               checked: root.cfg.landscapeOnly
-              foreground: root.foreground
-              fontFamily: root.fontFamily
               onClicked: root.save({ landscapeOnly: !root.cfg.landscapeOnly })
+            }
+
+            Row {
+              visible: root.service && root.service.excludedCount > 0
+              spacing: Style.space(8)
+              Caption {
+                width: implicitWidth
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.service ? root.service.excludedCount + " photo" + (root.service.excludedCount === 1 ? "" : "s") + " marked never show again" : ""
+              }
+              Button { text: "Clear"; foreground: root.foreground; onClicked: root.service.clearExcluded() }
             }
           }
 
           // ---- rotation
-          PanelSectionHeader { text: "Rotation"; foreground: root.dim; fontFamily: root.fontFamily }
+          SectionHeader { text: "Rotation" }
 
           Column {
             width: parent.width
             spacing: Style.space(8)
 
-            Dropdown {
+            Choice {
               id: intervalDropdown
-              width: parent.width
               label: "Change the background"
               value: String(root.cfg.intervalMinutes)
               options: Model.INTERVALS
-              fontFamily: root.fontFamily
               onChanged: function(v) { root.save({ intervalMinutes: parseInt(v, 10) }) }
             }
-
-            Dropdown {
+            Choice {
+              id: orderDropdown
+              label: "Order"
+              value: root.cfg.order
+              options: Model.ORDERS
+              onChanged: function(v) { root.save({ order: v }) }
+            }
+            Choice {
               id: batteryDropdown
-              width: parent.width
               label: "On battery"
               value: root.cfg.onBattery
               options: Model.BATTERY
-              fontFamily: root.fontFamily
               onChanged: function(v) { root.save({ onBattery: v }) }
             }
-
-            Dropdown {
-              id: qualityDropdown
-              width: parent.width
-              label: "Image size to download"
-              value: root.cfg.quality
-              options: Model.QUALITIES
-              fontFamily: root.fontFamily
-              onChanged: function(v) { root.save({ quality: v }) }
+            Setting {
+              label: "Only change when the desktop can be seen"
+              description: "Wait while the screen is off or a window is fullscreen"
+              checked: root.cfg.skipWhenHidden
+              onClicked: root.save({ skipWhenHidden: !root.cfg.skipWhenHidden })
+            }
+            Setting {
+              label: "New photo on wake or unlock"
+              description: "Change right after resuming from sleep or unlocking"
+              checked: root.cfg.changeOnWake
+              onClicked: root.save({ changeOnWake: !root.cfg.changeOnWake })
+            }
+            Setting {
+              label: "Pause downloads on metered connections"
+              description: "On tethering, rotate through already-downloaded photos"
+              checked: root.cfg.pauseOnMetered
+              onClicked: root.save({ pauseOnMetered: !root.cfg.pauseOnMetered })
             }
           }
 
-          // ---- transition
-          PanelSectionHeader { text: "Animation"; foreground: root.dim; fontFamily: root.fontFamily }
+          // ---- display
+          SectionHeader { text: "Display" }
 
           Column {
             width: parent.width
             spacing: Style.space(8)
 
-            Dropdown {
+            Choice {
               id: transitionDropdown
-              width: parent.width
-              label: "Style"
+              label: "Animation"
               value: root.cfg.transition
               options: Model.TRANSITIONS
-              fontFamily: root.fontFamily
               onChanged: function(v) { root.save({ transition: v }) }
             }
-
-            Dropdown {
+            Choice {
               id: durationDropdown
-              width: parent.width
               label: "Duration"
               enabled: root.cfg.transition !== "none"
               opacity: enabled ? 1 : 0.5
               value: String(root.cfg.transitionMs)
               options: Model.DURATIONS
-              fontFamily: root.fontFamily
               onChanged: function(v) { root.save({ transitionMs: parseInt(v, 10) }) }
             }
+            Choice {
+              id: fillDropdown
+              label: "Fit"
+              value: root.cfg.fillMode
+              options: Model.FILL_MODES
+              onChanged: function(v) { root.save({ fillMode: v }) }
+            }
+            Setting {
+              label: "Slow zoom while displayed (Ken Burns)"
+              description: "Keeps the GPU busy, so it only runs on mains power"
+              checked: root.cfg.kenBurns
+              onClicked: root.save({ kenBurns: !root.cfg.kenBurns })
+            }
+            Setting {
+              visible: root.service && root.service.screenNames.length > 1
+              label: "A different photo on each screen"
+              description: root.service ? root.service.screenNames.join(", ") : ""
+              checked: root.cfg.perMonitor
+              onClicked: root.save({ perMonitor: !root.cfg.perMonitor })
+            }
+            Choice {
+              id: lockDropdown
+              label: "Lock screen"
+              value: root.cfg.lockScreen
+              options: Model.LOCK_MODES
+              onChanged: function(v) { root.save({ lockScreen: v }) }
+            }
+            Caption {
+              visible: root.cfg.lockScreen === "fixed"
+              text: "Pick the lock-screen image with `omarchy theme bg set <file>`; the desktop keeps rotating."
+            }
+            Setting {
+              label: "Notify on change"
+              description: "A short notification with where and when the photo was taken"
+              checked: root.cfg.notifyOnChange
+              onClicked: root.save({ notifyOnChange: !root.cfg.notifyOnChange })
+            }
+          }
+
+          // ---- network
+          SectionHeader { text: "Downloads" }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+
+            Choice {
+              id: qualityDropdown
+              label: "Image size"
+              value: root.cfg.quality
+              options: Model.QUALITIES
+              onChanged: function(v) { root.save({ quality: v }) }
+            }
+            Choice {
+              id: prefetchDropdown
+              label: "Download ahead"
+              value: String(root.cfg.prefetchCount)
+              options: Model.PREFETCH
+              onChanged: function(v) { root.save({ prefetchCount: parseInt(v, 10) }) }
+            }
+            Caption { text: "Photos downloaded ahead keep the rotation going offline. The cache keeps the newest " + root.cfg.cacheKeep + " files." }
           }
 
           // ---- actions
           PanelSeparator { width: parent.width }
 
-          Row {
+          Flow {
+            width: parent.width
             spacing: Style.space(8)
-            Button {
-              text: "Next photo"
-              bordered: true
-              foreground: root.foreground
-              enabled: root.ready && root.service.poolSize > 0
-              onClicked: root.service.showNext()
-            }
-            Button {
+            Action {
               text: root.service && root.service.paused ? "Resume" : "Pause"
-              bordered: true
-              foreground: root.foreground
               enabled: root.ready
               onClicked: root.service.setPaused(!root.service.paused)
             }
@@ -449,7 +731,7 @@ Panel {
               text: "Re-index"
               foreground: root.foreground
               enabled: root.ready && !root.service.busy
-              tooltipText: "Rebuild the list of photos from the chosen albums"
+              tooltipText: "Rebuild the list of photos from the sources and filters above"
               onClicked: root.service.refreshPool(true)
             }
           }
@@ -464,14 +746,7 @@ Panel {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
-            width: parent.width
-            wrapMode: Text.WordWrap
-            text: "Double-click the desktop for the next photo, right double-click for the theme switcher. Keys: n next, p pause."
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-          }
+          Caption { text: "Double-click the desktop for the next photo, right double-click for the theme switcher. Keys: n next, p pause, o open in Immich." }
 
           Button {
             text: "Hand the background back to Omarchy…"

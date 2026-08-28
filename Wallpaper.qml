@@ -4,13 +4,13 @@ import Quickshell.Wayland
 import qs.Commons
 
 // One background surface per screen. The service tells it what to show and
-// how; the surface owns the two-image crossover so a change on a slow
+// how; the surface owns the two-photo crossover so a change on a slow
 // screen never blocks a fast one.
 //
 // Power notes: every transition is a plain property animation on opacity,
 // position, scale, or a clip width — no shader effects, no offscreen layers.
 // Decoding is capped at the screen's pixel size via sourceSize so a 24 MP
-// original never becomes a 24 MP texture, and the outgoing image is released
+// original never becomes a 24 MP texture, and the outgoing photo is released
 // as soon as the incoming one is fully on screen.
 PanelWindow {
   id: win
@@ -29,6 +29,7 @@ PanelWindow {
   // surfaces have been seen to drop their buffer and go black.
   updatesEnabled: true
 
+  readonly property string screenName: screen ? String(screen.name) : ""
   property string shown: ""
   property string pending: ""
   property string kind: "fade"
@@ -36,6 +37,8 @@ PanelWindow {
   property real progress: 1
   property bool settling: false
 
+  readonly property string fillMode: service ? service.settings.fillMode : "crop"
+  readonly property bool kenBurns: service ? service.kenBurnsActive : false
   readonly property real dpr: screen && screen.devicePixelRatio ? screen.devicePixelRatio : 1
   readonly property size decodeSize: Qt.size(Math.max(1, Math.ceil(width * dpr)), Math.max(1, Math.ceil(height * dpr)))
 
@@ -67,6 +70,10 @@ PanelWindow {
     shown = pending
   }
 
+  function failed(path) {
+    if (service && typeof service.reportImageError === "function") service.reportImageError(path, screenName)
+  }
+
   NumberAnimation {
     id: anim
     target: win
@@ -78,15 +85,13 @@ PanelWindow {
     onFinished: win.finishNow()
   }
 
-  Image {
+  Photo {
     id: base
     anchors.fill: parent
-    source: win.shown !== "" ? Util.fileUrl(win.shown) : ""
-    sourceSize: win.decodeSize
-    fillMode: Image.PreserveAspectCrop
-    asynchronous: true
-    cache: false
-    smooth: true
+    path: win.shown
+    decodeSize: win.decodeSize
+    fillMode: win.fillMode
+    kenBurns: win.kenBurns && win.pending === ""
     onStatusChanged: {
       if (status === Image.Ready && win.settling) {
         win.settling = false
@@ -94,13 +99,12 @@ PanelWindow {
       } else if (status === Image.Error) {
         win.settling = false
         win.pending = ""
-        if (win.service && typeof win.service.reportImageError === "function")
-          win.service.reportImageError(win.shown)
+        win.failed(win.shown)
       }
     }
   }
 
-  // The incoming image lives in a clipper so the wipe is a width animation
+  // The incoming photo lives in a clipper so the wipe is a width animation
   // rather than a mask shader.
   Item {
     id: clipper
@@ -109,18 +113,15 @@ PanelWindow {
     anchors.bottom: parent.bottom
     clip: win.kind === "wipe" && win.progress < 1
     width: win.kind === "wipe" ? parent.width * win.progress : parent.width
-    visible: win.pending !== "" && incoming.status === Image.Ready
+    visible: win.pending !== "" && incoming.ready
 
-    Image {
+    Photo {
       id: incoming
       width: win.width
       height: win.height
-      source: win.pending !== "" ? Util.fileUrl(win.pending) : ""
-      sourceSize: win.decodeSize
-      fillMode: Image.PreserveAspectCrop
-      asynchronous: true
-      cache: false
-      smooth: true
+      path: win.pending
+      decodeSize: win.decodeSize
+      fillMode: win.fillMode
       opacity: (win.kind === "fade" || win.kind === "zoom") ? win.progress : 1
       x: win.kind === "slide" ? (1 - win.progress) * win.width : 0
       scale: win.kind === "zoom" ? 1.12 - 0.12 * win.progress : 1
@@ -129,11 +130,10 @@ PanelWindow {
         if (win.pending === "") return
         if (status === Image.Ready && !win.settling && !anim.running && win.progress < 1) anim.restart()
         else if (status === Image.Error) {
-          var failed = win.pending
+          var failedPath = win.pending
           win.pending = ""
           win.progress = 1
-          if (win.service && typeof win.service.reportImageError === "function")
-            win.service.reportImageError(failed)
+          win.failed(failedPath)
         }
       }
     }

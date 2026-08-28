@@ -2,22 +2,47 @@
 
 // Pure logic for the Immich background plugin: settings normalisation,
 // option tables for the panel, and the picking rules. No QML state lives
-// here so it can be reasoned about (and tested) without a compositor.
+// here so it can be reasoned about (and tested with node) without a
+// compositor. ES5 only — this is the QML engine's dialect.
 
 var PLUGIN_ID = "immich-background"
 
 var DEFAULTS = {
   serverUrl: "",
+  // ---- sources
   albumIds: [],
+  includeFavorites: false,
+  notInAlbum: false,
+  sharedLinks: [],
+  // ---- filters (applied to every source)
+  personIds: [],
+  tagIds: [],
+  minRating: 0,
+  takenAfter: "",
+  takenBefore: "",
+  landscapeOnly: true,
+  // ---- rotation
   intervalMinutes: 30,
+  order: "random",
+  onBattery: "slow",
+  skipWhenHidden: true,
+  changeOnWake: false,
+  pauseOnMetered: true,
+  // ---- display
   transition: "fade",
   transitionMs: 800,
+  fillMode: "crop",
+  kenBurns: false,
+  perMonitor: false,
+  lockScreen: "follow",
+  notifyOnChange: false,
+  // ---- network / cache
   quality: "preview",
-  onBattery: "slow",
-  landscapeOnly: true,
-  includeFavorites: false,
+  prefetchCount: 2,
+  cacheKeep: 30,
   poolRefreshHours: 12,
-  cacheKeep: 30
+  insecureTls: false,
+  caCertPath: ""
 }
 
 var TRANSITIONS = [
@@ -60,6 +85,39 @@ var BATTERY = [
   { value: "pause",  label: "Pause rotation" }
 ]
 
+var ORDERS = [
+  { value: "random", label: "Shuffle" },
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" }
+]
+
+var FILL_MODES = [
+  { value: "crop", label: "Fill the screen (crop)" },
+  { value: "fit",  label: "Fit whole photo, soft backdrop" }
+]
+
+var LOCK_MODES = [
+  { value: "follow", label: "Same photo as the desktop" },
+  { value: "fixed",  label: "Keep a fixed lock-screen image" }
+]
+
+var RATINGS = [
+  { value: "0", label: "Any rating" },
+  { value: "1", label: "1 star or more" },
+  { value: "2", label: "2 stars or more" },
+  { value: "3", label: "3 stars or more" },
+  { value: "4", label: "4 stars or more" },
+  { value: "5", label: "5 stars only" }
+]
+
+var PREFETCH = [
+  { value: "1",  label: "1 photo ahead" },
+  { value: "2",  label: "2 photos ahead" },
+  { value: "5",  label: "5 photos ahead" },
+  { value: "10", label: "10 photos ahead" },
+  { value: "20", label: "20 photos ahead (offline stash)" }
+]
+
 function isArray(v) {
   return Object.prototype.toString.call(v) === "[object Array]" || (v && typeof v.length === "number" && typeof v !== "string")
 }
@@ -82,63 +140,110 @@ function clampInt(v, fallback, min, max) {
   return n
 }
 
+function bool(v, fallback) {
+  if (v === undefined || v === null) return fallback
+  return v === true || String(v) === "true"
+}
+
 function oneOf(v, table, fallback) {
   var s = String(v || "")
   for (var i = 0; i < table.length; i++) if (table[i].value === s) return s
   return fallback
 }
 
+// "YYYY-MM-DD" or empty; anything else is dropped rather than sent to the API.
+function dateString(v) {
+  var s = String(v || "").trim()
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ""
+}
+
 function normalize(raw) {
   var src = raw || {}
+  var d = DEFAULTS
   return {
     serverUrl: String(src.serverUrl || "").trim().replace(/\/+$/, ""),
     albumIds: stringList(src.albumIds),
-    intervalMinutes: clampInt(src.intervalMinutes, DEFAULTS.intervalMinutes, 1, 10080),
-    transition: oneOf(src.transition, TRANSITIONS, DEFAULTS.transition),
-    transitionMs: clampInt(src.transitionMs, DEFAULTS.transitionMs, 0, 10000),
-    quality: oneOf(src.quality, QUALITIES, DEFAULTS.quality),
-    onBattery: oneOf(src.onBattery, BATTERY, DEFAULTS.onBattery),
-    landscapeOnly: src.landscapeOnly === undefined || src.landscapeOnly === null ? DEFAULTS.landscapeOnly : (src.landscapeOnly === true || String(src.landscapeOnly) === "true"),
-    includeFavorites: src.includeFavorites === true || String(src.includeFavorites) === "true",
-    poolRefreshHours: clampInt(src.poolRefreshHours, DEFAULTS.poolRefreshHours, 1, 720),
-    cacheKeep: clampInt(src.cacheKeep, DEFAULTS.cacheKeep, 5, 500)
+    includeFavorites: bool(src.includeFavorites, d.includeFavorites),
+    notInAlbum: bool(src.notInAlbum, d.notInAlbum),
+    sharedLinks: stringList(src.sharedLinks).filter(function(u) { return parseSharedLink(u) !== null }),
+    personIds: stringList(src.personIds),
+    tagIds: stringList(src.tagIds),
+    minRating: clampInt(src.minRating, d.minRating, 0, 5),
+    takenAfter: dateString(src.takenAfter),
+    takenBefore: dateString(src.takenBefore),
+    landscapeOnly: bool(src.landscapeOnly, d.landscapeOnly),
+    intervalMinutes: clampInt(src.intervalMinutes, d.intervalMinutes, 1, 10080),
+    order: oneOf(src.order, ORDERS, d.order),
+    onBattery: oneOf(src.onBattery, BATTERY, d.onBattery),
+    skipWhenHidden: bool(src.skipWhenHidden, d.skipWhenHidden),
+    changeOnWake: bool(src.changeOnWake, d.changeOnWake),
+    pauseOnMetered: bool(src.pauseOnMetered, d.pauseOnMetered),
+    transition: oneOf(src.transition, TRANSITIONS, d.transition),
+    transitionMs: clampInt(src.transitionMs, d.transitionMs, 0, 10000),
+    fillMode: oneOf(src.fillMode, FILL_MODES, d.fillMode),
+    kenBurns: bool(src.kenBurns, d.kenBurns),
+    perMonitor: bool(src.perMonitor, d.perMonitor),
+    lockScreen: oneOf(src.lockScreen, LOCK_MODES, d.lockScreen),
+    notifyOnChange: bool(src.notifyOnChange, d.notifyOnChange),
+    quality: oneOf(src.quality, QUALITIES, d.quality),
+    prefetchCount: clampInt(src.prefetchCount, d.prefetchCount, 1, 20),
+    cacheKeep: clampInt(src.cacheKeep, d.cacheKeep, 5, 500),
+    poolRefreshHours: clampInt(src.poolRefreshHours, d.poolRefreshHours, 1, 720),
+    insecureTls: bool(src.insecureTls, d.insecureTls),
+    caCertPath: String(src.caCertPath || "").trim()
   }
 }
 
-function sameSettings(a, b) {
-  return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b))
+// A shared link pasted from Immich: https://host/share/<key>. Returns
+// { url, key } with the server base URL, or null when it is not one.
+function parseSharedLink(text) {
+  var s = String(text || "").trim()
+  var m = /^(https?:\/\/[^\/\s]+)(?:\/[^\s?#]*)?\/share\/([A-Za-z0-9_\-]+)\/?(?:[?#].*)?$/.exec(s)
+  if (!m) return null
+  return { url: m[1], key: m[2] }
 }
 
-// Locate this plugin's entry in shell.json: a bar layout slot first, then the
-// top-level plugins[] list. Returns the raw entry (or null).
-function findEntry(config, id) {
-  if (!config || typeof config !== "object") return null
-  var bar = config.bar || {}
-  var layout = bar.layout || {}
-  var sections = ["left", "center", "right"]
-  for (var s = 0; s < sections.length; s++) {
-    var arr = layout[sections[s]] || []
-    for (var i = 0; i < arr.length; i++) {
-      var e = arr[i]
-      if (typeof e === "string" && e === id) return { id: id }
-      if (e && typeof e === "object" && String(e.id || "").replace(/#.*$/, "") === id) return e
-    }
-  }
-  var plugins = config.plugins || []
-  for (var p = 0; p < plugins.length; p++) {
-    var pe = plugins[p]
-    if (typeof pe === "string" && pe === id) return { id: id }
-    if (pe && typeof pe === "object" && String(pe.id || "") === id) return pe
-  }
-  return null
+// True when there is at least one source of photos to draw from. Filters
+// alone (rating, people, tags, dates) make the whole library the source.
+function hasSource(settings) {
+  return settings.albumIds.length > 0 || settings.includeFavorites || settings.notInAlbum
+    || settings.sharedLinks.length > 0 || settings.personIds.length > 0 || settings.tagIds.length > 0
+    || settings.minRating > 0 || settings.takenAfter !== "" || settings.takenBefore !== ""
 }
 
 function configured(settings) {
-  return settings.serverUrl !== "" && (settings.albumIds.length > 0 || settings.includeFavorites)
+  return (settings.serverUrl !== "" && hasSource(settings)) || settings.sharedLinks.length > 0
 }
 
-// Milliseconds between changes, after the battery rule is applied. Returns 0
-// when rotation should not tick at all.
+// The subset of settings that decides which photos are in the pool. The
+// script receives it verbatim; a change to any of it rebuilds the pool.
+function poolFilters(settings) {
+  return {
+    albumIds: settings.albumIds,
+    includeFavorites: settings.includeFavorites,
+    notInAlbum: settings.notInAlbum,
+    sharedLinks: settings.sharedLinks,
+    personIds: settings.personIds,
+    tagIds: settings.tagIds,
+    minRating: settings.minRating,
+    takenAfter: settings.takenAfter,
+    takenBefore: settings.takenBefore,
+    landscapeOnly: settings.landscapeOnly
+  }
+}
+
+function poolKey(settings) {
+  return JSON.stringify(poolFilters(settings))
+}
+
+function poolStale(pool, settings, nowSec) {
+  if (!pool || !isArray(pool.assets)) return true
+  if (String(pool.filterKey || "") !== poolKey(settings)) return true
+  var age = nowSec - (parseInt(String(pool.fetchedAt), 10) || 0)
+  return age > settings.poolRefreshHours * 3600 || age < 0
+}
+
+// Milliseconds between changes, after the battery rule. 0 = do not tick.
 function intervalMs(settings, onBattery) {
   var ms = settings.intervalMinutes * 60000
   if (!onBattery) return ms
@@ -147,40 +252,56 @@ function intervalMs(settings, onBattery) {
   return ms
 }
 
-// The pool on disk is reusable when it was built for the same albums and
-// orientation rule and is younger than the refresh window.
-function poolStale(pool, settings, nowSec) {
-  if (!pool || !isArray(pool.assets)) return true
-  var ids = stringList(pool.albumIds).slice().sort().join(",")
-  if (ids !== settings.albumIds.slice().sort().join(",")) return true
-  if ((pool.landscape === true) !== settings.landscapeOnly) return true
-  if ((pool.favorites === true) !== settings.includeFavorites) return true
-  var age = nowSec - (parseInt(String(pool.fetchedAt), 10) || 0)
-  return age > settings.poolRefreshHours * 3600 || age < 0
+function takenMs(asset) {
+  var t = Date.parse(String(asset && asset.taken || ""))
+  return isFinite(t) ? t : 0
 }
 
-// Random pick that avoids the recent history. When every asset has been shown
-// recently the history is ignored, except for the one currently on screen.
-function pickNext(assets, history, rand) {
-  if (!isArray(assets) || assets.length === 0) return ""
+function sortedForOrder(assets, order) {
+  var list = assets.slice()
+  if (order === "newest") list.sort(function(a, b) { return takenMs(b) - takenMs(a) })
+  else if (order === "oldest") list.sort(function(a, b) { return takenMs(a) - takenMs(b) })
+  return list
+}
+
+// Picks `count` distinct asset ids. Random order avoids the recent history
+// and the exclusion list; a sequential order walks the sorted list from the
+// last shown id. When every asset is recent the history is ignored, except
+// for whatever is on screen right now (`avoid`).
+function pickIds(assets, history, excluded, avoid, count, order, rand) {
+  var out = []
+  if (!isArray(assets) || assets.length === 0 || count <= 0) return out
+  var banned = {}
+  for (var e = 0; e < excluded.length; e++) banned[excluded[e]] = true
+  var avoidSet = {}
+  for (var a = 0; a < avoid.length; a++) avoidSet[avoid[a]] = true
+  var allowed = assets.filter(function(x) { return x && x.id && !banned[String(x.id)] })
+  if (allowed.length === 0) return out
+
+  if (order !== "random") {
+    var sorted = sortedForOrder(allowed, order)
+    var last = history.length ? history[history.length - 1] : ""
+    var start = 0
+    for (var s = 0; s < sorted.length; s++) if (String(sorted[s].id) === last) { start = s + 1; break }
+    for (var k = 0; k < sorted.length && out.length < count; k++) {
+      var cand = String(sorted[(start + k) % sorted.length].id)
+      if (!avoidSet[cand] || sorted.length <= count) out.push(cand)
+    }
+    return out
+  }
+
   var seen = {}
   for (var h = 0; h < history.length; h++) seen[history[h]] = true
-  var fresh = []
-  for (var i = 0; i < assets.length; i++) {
-    var id = String(assets[i].id || "")
-    if (id !== "" && !seen[id]) fresh.push(id)
+  var fresh = allowed.filter(function(x) { return !seen[String(x.id)] && !avoidSet[String(x.id)] })
+  if (fresh.length < count) fresh = allowed.filter(function(x) { return !avoidSet[String(x.id)] })
+  if (fresh.length === 0) fresh = allowed
+  while (out.length < count && fresh.length > 0) {
+    var index = Math.floor(rand() * fresh.length)
+    if (index >= fresh.length) index = fresh.length - 1
+    out.push(String(fresh[index].id))
+    fresh.splice(index, 1)
   }
-  if (fresh.length === 0) {
-    var last = history.length ? history[history.length - 1] : ""
-    for (var j = 0; j < assets.length; j++) {
-      var cid = String(assets[j].id || "")
-      if (cid !== "" && cid !== last) fresh.push(cid)
-    }
-    if (fresh.length === 0) fresh.push(String(assets[0].id || ""))
-  }
-  var index = Math.floor(rand() * fresh.length)
-  if (index >= fresh.length) index = fresh.length - 1
-  return fresh[index]
+  return out
 }
 
 function pushHistory(history, id, max) {
@@ -188,6 +309,12 @@ function pushHistory(history, id, max) {
   out.push(id)
   while (out.length > max) out.shift()
   return out
+}
+
+function findAsset(assets, id) {
+  if (!isArray(assets)) return null
+  for (var i = 0; i < assets.length; i++) if (String(assets[i].id) === String(id)) return assets[i]
+  return null
 }
 
 function albumOptions(albums) {
@@ -200,6 +327,21 @@ function albumOptions(albums) {
       value: String(a.id),
       label: String(a.name || a.id),
       description: count + (count === 1 ? " item" : " items") + (a.shared ? " · shared" : "")
+    })
+  }
+  return out
+}
+
+function namedOptions(list, countLabel) {
+  var out = []
+  if (!isArray(list)) return out
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i]
+    var count = parseInt(String(item.count), 10)
+    out.push({
+      value: String(item.id),
+      label: String(item.name || item.id),
+      description: isFinite(count) && countLabel ? count + " " + countLabel : ""
     })
   }
   return out
@@ -237,4 +379,40 @@ function formatCountdown(msLeft) {
   var hours = Math.floor(mins / 60)
   var rem = mins % 60
   return rem ? hours + " h " + rem + " min" : hours + " h"
+}
+
+function formatTaken(asset, formatDate) {
+  var ms = takenMs(asset)
+  return ms ? formatDate(new Date(ms)) : ""
+}
+
+// "Lisbon, Portugal · 12 Mar 2024" style caption for a pool asset.
+function caption(asset, formatDate) {
+  if (!asset) return ""
+  var parts = []
+  var place = [asset.city, asset.country].filter(function(p) { return p && String(p) !== "" }).join(", ")
+  if (place) parts.push(place)
+  var when = formatTaken(asset, formatDate)
+  if (when) parts.push(when)
+  if (parts.length === 0 && asset.name) parts.push(String(asset.name))
+  return parts.join(" · ")
+}
+
+// Where this photo lives in the Immich web app.
+function photoUrl(serverUrl, asset) {
+  if (!asset) return ""
+  if (asset.shareUrl && asset.shareKey) return String(asset.shareUrl) + "/share/" + String(asset.shareKey) + "/photos/" + String(asset.id)
+  if (!serverUrl) return ""
+  return String(serverUrl) + "/photos/" + String(asset.id)
+}
+
+// Exponential backoff for a failing server: 30s, 60s, ... capped at 10 min.
+function backoffMs(failures) {
+  var n = Math.max(0, failures - 1)
+  return Math.min(600000, 30000 * Math.pow(2, n))
+}
+
+function formatClock(date) {
+  function two(n) { return (n < 10 ? "0" : "") + n }
+  return two(date.getHours()) + ":" + two(date.getMinutes())
 }

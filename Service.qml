@@ -11,9 +11,10 @@ import "Model.js" as Model
 // pool of candidate photos, the rotation timer, and the on-disk cache.
 //
 // Nothing here polls. The only periodic work is the rotation Timer, which
-// fires once per interval; the next image is fetched right after the current
-// one is shown so the change itself never waits on the network. Battery
-// state comes from UPower events, not from reading sysfs.
+// fires once per interval, plus a once-a-minute clock check that notices a
+// resume from sleep. Downloads run one at a time through a queue; the next
+// photos are fetched right after the current ones are shown so a change
+// never waits on the network. Battery state comes from UPower events.
 Item {
   id: root
 
@@ -34,6 +35,7 @@ Item {
   readonly property string stateDir: home + "/.local/state/immich-background"
   readonly property string cacheDir: home + "/.cache/immich-background"
   readonly property string settingsPath: stateDir + "/settings.json"
+  readonly property string statePath: stateDir + "/state.json"
   readonly property string poolPath: stateDir + "/pool.json"
   readonly property string currentBackgroundLink: home + "/.local/state/omarchy/current/background"
   readonly property string immichScript: pluginDir + "/scripts/immich.sh"
@@ -43,6 +45,10 @@ Item {
 
   property var settings: Model.normalize({})
   readonly property bool settingsComplete: Model.configured(settings)
+  readonly property var scriptEnv: ({
+    IMMICH_BG_INSECURE: settings.insecureTls ? "1" : "0",
+    IMMICH_BG_CACERT: settings.caCertPath
+  })
 
   FileView {
     id: settingsFile
@@ -57,13 +63,11 @@ Item {
   function applySettings(raw) {
     var next = Model.normalize(raw)
     if (JSON.stringify(next) === JSON.stringify(settings)) return
-    var poolKeysChanged = next.albumIds.join(",") !== settings.albumIds.join(",")
-      || next.landscapeOnly !== settings.landscapeOnly
-      || next.includeFavorites !== settings.includeFavorites
-    var qualityChanged = next.quality !== settings.quality
+    var previous = settings
     settings = next
-    if (qualityChanged) { nextPath = ""; nextAssetId = "" }
-    if (poolKeysChanged) { history = []; nextPath = ""; nextAssetId = "" }
+    if (Model.poolKey(next) !== Model.poolKey(previous)) { history = []; readyQueue = []; fetchQueue = [] }
+    if (next.quality !== previous.quality) readyQueue = []
+    if (next.perMonitor !== previous.perMonitor && ready && poolSize > 0) Qt.callLater(function() { root.showNext(true) })
     ensureReady()
   }
 
@@ -72,14 +76,40 @@ Item {
     for (var k in settings) merged[k] = settings[k]
     for (var p in patch) merged[p] = patch[p]
     var next = Model.normalize(merged)
-    writeProc.command = ["bash", "-c",
-      'mkdir -p "$1" && printf \'%s\\n\' "$2" > "$3.tmp" && mv -f "$3.tmp" "$3"',
-      "_", stateDir, JSON.stringify(next), settingsPath]
-    writeProc.running = true
+    writeJson(settingsWriter, settingsPath, next)
     applySettings(next)
   }
 
-  Process { id: writeProc }
+  function writeJson(proc, path, value) {
+    proc.command = ["bash", "-c",
+      'mkdir -p "$1" && printf \'%s\\n\' "$2" > "$3.tmp" && mv -f "$3.tmp" "$3"',
+      "_", stateDir, JSON.stringify(value), path]
+    proc.running = true
+  }
+
+  Process { id: settingsWriter }
+  Process { id: stateWriter }
+
+  // ------------------------------------------------------------ persisted state
+
+  property var history: []
+  property var excluded: []
+  readonly property int excludedCount: excluded.length
+
+  FileView {
+    id: stateFile
+    path: root.statePath
+    printErrors: false
+    onLoaded: {
+      var parsed = Model.parseJson(text()) || {}
+      root.history = Model.stringList(parsed.history)
+      root.excluded = Model.stringList(parsed.excluded)
+    }
+  }
+
+  function persistState() {
+    writeJson(stateWriter, statePath, { history: history, excluded: excluded })
+  }
 
   // ------------------------------------------------------------ status
 
@@ -91,35 +121,44 @@ Item {
   property string connectionError: ""
   property var albums: []
   property bool albumsLoaded: false
+  property var people: []
+  property bool peopleLoaded: false
+  property var tags: []
+  property bool tagsLoaded: false
 
   property var pool: null
   readonly property int poolSize: pool && Model.isArray(pool.assets) ? pool.assets.length : 0
   property bool poolLoaded: false
   property double lastPoolAttempt: 0
 
-  property var history: []
-  property string currentPath: ""
-  property string currentAssetId: ""
-  property string nextPath: ""
-  property string nextAssetId: ""
   property bool paused: false
   property string lastError: ""
   property double nextChangeAt: 0
+  property int failures: 0
+  property string unreachableSince: ""
+  property bool metered: false
+  property double meteredCheckedAt: 0
+  property var cachedFiles: []
 
   readonly property bool onBattery: UPower.onBattery
-  readonly property bool ready: settingsComplete && hasApiKey
+  readonly property bool kenBurnsActive: settings.kenBurns && !onBattery
+  readonly property bool sharedOnly: settings.serverUrl === "" && settings.sharedLinks.length > 0
+  readonly property bool ready: settingsComplete && (hasApiKey || sharedOnly)
   readonly property int tickMs: Model.intervalMs(settings, onBattery)
   readonly property bool rotating: rotateTimer.running
   readonly property bool busy: checkProc.running || albumsProc.running || poolProc.running || fetchProc.running
+  readonly property bool networkPaused: metered && settings.pauseOnMetered
 
   readonly property string statusText: {
-    if (!hasApiKey && keyChecked) return "No API key stored"
-    if (!settingsComplete) return settings.serverUrl === "" ? "Not configured" : "Choose an album or include favourites"
+    if (!hasApiKey && keyChecked && !sharedOnly) return "No API key stored"
+    if (!settingsComplete) return settings.serverUrl === "" ? "Not configured" : "Choose an album, favourites or a filter"
     if (connectionError !== "") return connectionError
-    if (poolProc.running) return "Indexing albums…"
-    if (poolLoaded && poolSize === 0) return "No photos in the chosen albums"
+    if (poolProc.running) return "Indexing photos…"
+    if (poolLoaded && poolSize === 0) return "No photos match"
+    if (unreachableSince !== "") return "Server unreachable since " + unreachableSince + " · " + poolSize + " photos"
     if (paused) return "Paused · " + poolSize + " photos"
     if (onBattery && settings.onBattery === "pause") return "Paused on battery · " + poolSize + " photos"
+    if (networkPaused) return "Metered connection · showing cached photos"
     if (rotating) return poolSize + " photos · next in " + Model.formatCountdown(nextChangeAt - Date.now())
     return poolSize + " photos"
   }
@@ -131,6 +170,31 @@ Item {
   function fail(message) {
     lastError = String(message || "").trim()
     if (lastError !== "") console.warn("immich-background: " + lastError)
+  }
+
+  function serverFailed(message) {
+    failures += 1
+    if (unreachableSince === "") unreachableSince = Model.formatClock(new Date())
+    fail(message)
+    retryTimer.interval = Model.backoffMs(failures)
+    retryTimer.restart()
+  }
+
+  function serverOk() {
+    failures = 0
+    unreachableSince = ""
+    retryTimer.stop()
+  }
+
+  // Retries the whole pipeline after a failure, with exponential backoff.
+  Timer {
+    id: retryTimer
+    interval: 30000
+    onTriggered: {
+      if (!root.ready) return
+      if (Model.poolStale(root.pool, root.settings, Date.now() / 1000)) root.refreshPool(true)
+      else root.pumpFetch()
+    }
   }
 
   // ------------------------------------------------------------ api key
@@ -147,7 +211,7 @@ Item {
 
   function refreshKeyState() {
     if (pluginDir === "" || keyProc.running) return
-    // Set explicitly rather than trusting the binding: a change handler can
+    // Set explicitly rather than trusting a binding: a change handler can
     // run before a dependent binding has re-evaluated.
     keyProc.command = [secretScript, "get"]
     keyProc.running = true
@@ -187,8 +251,9 @@ Item {
     Util.execArgv([secretScript, "clear"])
     hasApiKey = false
     connected = false
-    albums = []
-    albumsLoaded = false
+    albums = []; albumsLoaded = false
+    people = []; peopleLoaded = false
+    tags = []; tagsLoaded = false
     serverVersion = ""
     accountName = ""
   }
@@ -197,6 +262,7 @@ Item {
 
   function checkConnection() {
     if (checkProc.running || settings.serverUrl === "" || !hasApiKey) return
+    checkProc.environment = scriptEnv
     checkProc.command = [immichScript, "check", settings.serverUrl]
     checkProc.running = true
   }
@@ -213,6 +279,7 @@ Item {
         root.connectionError = ""
         root.serverVersion = String(parsed.version || "")
         root.accountName = String(parsed.name || parsed.email || "")
+        root.serverOk()
         root.loadAlbums()
         root.ensureReady()
       } else {
@@ -223,10 +290,26 @@ Item {
     }
   }
 
-  function loadAlbums() {
-    if (albumsProc.running || settings.serverUrl === "" || !hasApiKey) return
-    albumsProc.command = [immichScript, "albums", settings.serverUrl]
-    albumsProc.running = true
+  function loadList(proc, verb) {
+    if (proc.running || settings.serverUrl === "" || !hasApiKey) return
+    proc.environment = scriptEnv
+    proc.command = [immichScript, verb, settings.serverUrl]
+    proc.running = true
+  }
+
+  function loadAlbums() { loadList(albumsProc, "albums") }
+  function loadPeople() { loadList(peopleProc, "people") }
+  function loadTags() { loadList(tagsProc, "tags") }
+
+  function parseList(proc, code, label) {
+    if (code !== 0) { fail(label + " failed: " + String(proc.stderr.text || "").trim()); return null }
+    try {
+      var list = JSON.parse(String(proc.stdout.text || "").trim())
+      return Model.isArray(list) ? list : []
+    } catch (e) {
+      fail(label + " was not valid JSON")
+      return null
+    }
   }
 
   Process {
@@ -234,14 +317,28 @@ Item {
     stdout: StdioCollector { waitForEnd: true }
     stderr: StdioCollector { waitForEnd: true }
     onExited: function(code) {
-      if (code !== 0) { root.fail("Album list failed: " + String(stderr.text || "").trim()); return }
-      try {
-        var list = JSON.parse(String(stdout.text || "").trim())
-        root.albums = Model.isArray(list) ? list : []
-        root.albumsLoaded = true
-      } catch (e) {
-        root.fail("Album list was not valid JSON")
-      }
+      var list = root.parseList(albumsProc, code, "Album list")
+      if (list) { root.albums = list; root.albumsLoaded = true }
+    }
+  }
+
+  Process {
+    id: peopleProc
+    stdout: StdioCollector { waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(code) {
+      var list = root.parseList(peopleProc, code, "People list (needs person.read)")
+      if (list) { root.people = list; root.peopleLoaded = true }
+    }
+  }
+
+  Process {
+    id: tagsProc
+    stdout: StdioCollector { waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(code) {
+      var list = root.parseList(tagsProc, code, "Tag list (needs tag.read)")
+      if (list) { root.tags = list; root.tagsLoaded = true }
     }
   }
 
@@ -269,8 +366,8 @@ Item {
     var now = Date.now()
     if (!force && now - lastPoolAttempt < 60000) return
     lastPoolAttempt = now
-    poolProc.command = [immichScript, "pool", settings.serverUrl, settings.albumIds.join(","),
-      settings.landscapeOnly ? "1" : "0", poolPath, settings.includeFavorites ? "1" : "0"]
+    poolProc.environment = scriptEnv
+    poolProc.command = [immichScript, "pool", settings.serverUrl, poolPath, JSON.stringify(Model.poolFilters(settings))]
     poolProc.running = true
   }
 
@@ -280,26 +377,91 @@ Item {
     stderr: StdioCollector { waitForEnd: true }
     onExited: function(code) {
       if (code !== 0) {
-        root.fail("Could not index albums: " + String(stderr.text || "").trim())
-        if (code === 3) { root.hasApiKey = false }
+        if (code === 3) root.hasApiKey = false
+        if (code === 2) root.fail("Could not index photos: " + String(stderr.text || "").trim())
+        else root.serverFailed("Could not index photos: " + String(stderr.text || "").trim())
         return
       }
       root.lastError = ""
       root.connected = true
       root.connectionError = ""
+      root.serverOk()
       poolFile.reload()
     }
   }
 
   // Called whenever an input changes: settings, key, pool. Decides whether
-  // the pool needs (re)building and whether a first image should go up.
+  // the pool needs (re)building and whether a first photo should go up.
   function ensureReady() {
     if (!ready || !poolLoaded || !keyChecked) return
     if (Model.poolStale(pool, settings, Date.now() / 1000)) {
       refreshPool(false)
       return
     }
-    if (poolSize > 0 && currentAssetId === "" && !fetchProc.running) showNext()
+    if (poolSize > 0 && currentIds().length === 0 && fetchQueue.length === 0) showNext(true)
+  }
+
+  // ------------------------------------------------------------ screens
+
+  readonly property var screenNames: {
+    var out = []
+    var list = Quickshell.screens
+    for (var i = 0; i < list.length; i++) out.push(String(list[i].name))
+    return out
+  }
+  readonly property var targets: settings.perMonitor && screenNames.length > 0 ? screenNames : ["*"]
+
+  // What each target is showing: { "*": {path, id} } or one entry per screen.
+  property var assignments: ({})
+  readonly property var primaryAssignment: assignments["*"] || (screenNames.length ? assignments[screenNames[0]] : null) || null
+  readonly property string currentPath: primaryAssignment ? String(primaryAssignment.path) : ""
+  readonly property string currentAssetId: primaryAssignment ? String(primaryAssignment.id) : ""
+  readonly property var currentAsset: currentAssetId !== "" && pool ? Model.findAsset(pool.assets, currentAssetId) : null
+  readonly property string currentCaption: Model.caption(currentAsset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) })
+  readonly property string currentUrl: Model.photoUrl(settings.serverUrl, currentAsset)
+
+  function currentIds() {
+    var out = []
+    for (var k in assignments) if (assignments[k] && assignments[k].id) out.push(String(assignments[k].id))
+    return out
+  }
+
+  function assignmentFor(screenName) {
+    return assignments["*"] || assignments[screenName] || null
+  }
+
+  function setAssignment(target, path, id) {
+    var next = ({})
+    if (target === "*") next["*"] = { path: path, id: id }
+    else {
+      for (var k in assignments) if (k !== "*") next[k] = assignments[k]
+      next[target] = { path: path, id: id }
+    }
+    assignments = next
+  }
+
+  function showOnTarget(target, path, kind, ms) {
+    var list = wallpapers.instances
+    for (var i = 0; i < list.length; i++) {
+      if (target === "*" || list[i].screenName === target) list[i].show(path, kind, ms)
+    }
+  }
+
+  // A surface that has just been created (startup, monitor plugged in)
+  // asks for whatever its screen should be showing.
+  function syncScreen(surface) {
+    var a = assignmentFor(surface.screenName)
+    if (a && a.path) surface.show(a.path, "none", 0)
+    else if (settings.perMonitor && ready && poolSize > 0) Qt.callLater(function() { root.showNext(true) })
+  }
+
+  Variants {
+    id: wallpapers
+    model: Quickshell.screens
+    Wallpaper {
+      service: root
+      Component.onCompleted: root.syncScreen(this)
+    }
   }
 
   // ------------------------------------------------------------ rotation
@@ -309,80 +471,268 @@ Item {
     interval: Math.max(60000, root.tickMs)
     repeat: true
     running: root.ready && !root.paused && root.tickMs > 0 && root.poolSize > 0
-    onTriggered: root.showNext()
+    onTriggered: root.rotateTick()
     onRunningChanged: root.nextChangeAt = running ? Date.now() + interval : 0
     onIntervalChanged: if (running) { restart(); root.nextChangeAt = Date.now() + interval }
   }
 
-  function showNext() {
+  // A scheduled change first asks whether anyone would see it.
+  function rotateTick() {
+    if (settings.skipWhenHidden && !visibilityProc.running) {
+      visibilityProc.running = true
+      return
+    }
+    showNext(false)
+  }
+
+  Process {
+    id: visibilityProc
+    command: ["bash", "-c",
+      'if hyprctl -j monitors 2>/dev/null | jq -e \'any(.[]; .dpmsStatus == false)\' >/dev/null; then echo hidden; ' +
+      'elif hyprctl -j activewindow 2>/dev/null | jq -e \'(.fullscreen // 0) != 0 and (.fullscreen // 0) != false\' >/dev/null; then echo hidden; ' +
+      'else echo visible; fi']
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (String(text || "").trim() === "hidden") deferTimer.restart()
+        else root.showNext(false)
+      }
+    }
+  }
+
+  // Screen off or a fullscreen window: try again in a minute rather than
+  // downloading a photo nobody sees.
+  Timer {
+    id: deferTimer
+    interval: 60000
+    onTriggered: root.rotateTick()
+  }
+
+  // Once a minute, compare the clock with the last tick: a jump means the
+  // machine slept. Also fires the change-on-wake behaviour after an unlock.
+  property double lastClockTick: Date.now()
+  Timer {
+    interval: 60000
+    repeat: true
+    running: true
+    onTriggered: {
+      var now = Date.now()
+      var woke = now - root.lastClockTick > 180000
+      root.lastClockTick = now
+      if (woke) root.onWake()
+    }
+  }
+
+  readonly property var lockService: shell && typeof shell.serviceFor === "function" ? shell.serviceFor("omarchy.lock") : null
+  property bool wasLocked: false
+  Connections {
+    target: root.lockService
+    ignoreUnknownSignals: true
+    function onLockedChanged() {
+      var locked = root.lockService.locked === true
+      if (root.wasLocked && !locked) root.onWake()
+      root.wasLocked = locked
+    }
+  }
+
+  function onWake() {
+    if (!settings.changeOnWake || !ready || poolSize === 0) return
+    showNext(true)
+  }
+
+  function showNext(force) {
     if (!ready || poolSize === 0) { ensureReady(); return }
-    if (nextPath !== "" && nextAssetId !== "") {
-      var path = nextPath, id = nextAssetId
-      nextPath = ""; nextAssetId = ""
-      display(path, id)
-      return
+    var shownNow = []
+    var avoid = currentIds()
+    for (var t = 0; t < targets.length; t++) {
+      var target = targets[t]
+      var entry = popReady(avoid.concat(shownNow))
+      if (entry) {
+        displayOn(target, entry.path, entry.id)
+        shownNow.push(entry.id)
+        continue
+      }
+      if (networkPaused || unreachableSince !== "") {
+        var cached = pickCached(avoid.concat(shownNow))
+        if (cached) { displayOn(target, cached.path, cached.id); shownNow.push(cached.id); continue }
+      }
+      var id = Model.pickIds(pool.assets, history, excluded, avoid.concat(shownNow), 1, settings.order, Math.random)[0] || ""
+      if (id === "") continue
+      shownNow.push(id)
+      enqueueFetch(id, "show", target)
     }
-    if (fetchProc.running) {
-      // A prefetch is in flight; let it land and show that instead.
-      fetchProc.purpose = "show"
-      return
-    }
-    fetch(pickId(), "show")
+    if (rotateTimer.running) { rotateTimer.restart(); nextChangeAt = Date.now() + rotateTimer.interval }
+    prefetch()
   }
 
-  function pickId() {
-    return Model.pickNext(pool.assets, history, Math.random)
+  // ------------------------------------------------------------ fetch queue
+
+  property var readyQueue: []
+  property var fetchQueue: []
+
+  function popReady(avoid) {
+    for (var i = 0; i < readyQueue.length; i++) {
+      var e = readyQueue[i]
+      if (avoid.indexOf(e.id) !== -1 || excluded.indexOf(e.id) !== -1) continue
+      var next = readyQueue.slice()
+      next.splice(i, 1)
+      readyQueue = next
+      return e
+    }
+    return null
   }
 
-  function fetch(id, purpose) {
-    if (id === "" || fetchProc.running) return
-    fetchProc.assetId = id
-    fetchProc.purpose = purpose
-    fetchProc.command = [immichScript, "fetch", settings.serverUrl, id, settings.quality, cacheDir]
+  function queuedIds() {
+    var out = []
+    for (var i = 0; i < readyQueue.length; i++) out.push(readyQueue[i].id)
+    for (var j = 0; j < fetchQueue.length; j++) out.push(fetchQueue[j].id)
+    return out
+  }
+
+  function enqueueFetch(id, purpose, target) {
+    var next = fetchQueue.slice()
+    next.push({ id: id, purpose: purpose, target: target || "*" })
+    fetchQueue = next
+    pumpFetch()
+  }
+
+  function prefetch() {
+    if (!ready || poolSize < 2 || networkPaused || unreachableSince !== "") return
+    var want = Math.max(settings.prefetchCount, targets.length)
+    var have = readyQueue.length
+    for (var i = 0; i < fetchQueue.length; i++) if (fetchQueue[i].purpose === "next") have++
+    if (have >= want) return
+    var avoid = currentIds().concat(queuedIds())
+    var ids = Model.pickIds(pool.assets, history.concat(queuedIds()), excluded, avoid, want - have, settings.order, Math.random)
+    for (var k = 0; k < ids.length; k++) enqueueFetch(ids[k], "next", "*")
+  }
+
+  function pumpFetch() {
+    if (fetchProc.running || fetchQueue.length === 0 || !ready) return
+    if (settings.pauseOnMetered && Date.now() - meteredCheckedAt > 60000) {
+      if (!meteredProc.running) meteredProc.running = true
+      return
+    }
+    if (networkPaused) {
+      // Serve "show" requests from the cache; drop prefetches until unmetered.
+      var pending = fetchQueue.slice()
+      fetchQueue = []
+      for (var i = 0; i < pending.length; i++) {
+        if (pending[i].purpose !== "show") continue
+        var cached = pickCached(currentIds())
+        if (cached) displayOn(pending[i].target, cached.path, cached.id)
+      }
+      return
+    }
+    var job = fetchQueue[0]
+    fetchQueue = fetchQueue.slice(1)
+    var asset = Model.findAsset(pool ? pool.assets : [], job.id)
+    var args = [immichScript, "fetch", settings.serverUrl || "http://shared", job.id, settings.quality, cacheDir]
+    if (asset && asset.shareUrl && asset.shareKey) args = args.concat([String(asset.shareUrl), String(asset.shareKey)])
+    fetchProc.job = job
+    fetchProc.environment = scriptEnv
+    fetchProc.command = args
     fetchProc.running = true
   }
 
   Process {
     id: fetchProc
-    property string assetId: ""
-    property string purpose: "next"
+    property var job: ({})
     stdout: StdioCollector { waitForEnd: true }
     stderr: StdioCollector { waitForEnd: true }
     onExited: function(code) {
       var path = String(stdout.text || "").trim()
+      var finished = job
       if (code !== 0 || path === "") {
-        root.fail("Download failed: " + String(stderr.text || "").trim())
         if (code === 3) root.hasApiKey = false
+        root.serverFailed("Download failed: " + String(stderr.text || "").trim())
         // Skip this asset next time round rather than retrying it forever.
-        root.history = Model.pushHistory(root.history, assetId, 50)
+        root.history = Model.pushHistory(root.history, finished.id, 50)
+        if (finished.purpose === "show") {
+          var cached = root.pickCached(root.currentIds())
+          if (cached) root.displayOn(finished.target, cached.path, cached.id)
+        }
         return
       }
       root.lastError = ""
-      if (purpose === "show") root.display(path, assetId)
-      else { root.nextPath = path; root.nextAssetId = assetId }
+      root.serverOk()
+      if (finished.purpose === "show") root.displayOn(finished.target, path, finished.id)
+      else {
+        var next = root.readyQueue.slice()
+        next.push({ id: finished.id, path: path })
+        root.readyQueue = next
+      }
+      root.pumpFetch()
     }
   }
 
-  function prefetch() {
-    if (!ready || poolSize < 2 || fetchProc.running || nextPath !== "") return
-    var id = pickId()
-    if (id === "" || id === currentAssetId) return
-    fetch(id, "next")
+  // NetworkManager's metered flag: 1 = yes, 3 = guessed yes.
+  Process {
+    id: meteredProc
+    command: ["busctl", "get-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "Metered"]
+    stdout: StdioCollector { waitForEnd: true }
+    onExited: function(code) {
+      var value = String(stdout.text || "").trim().split(/\s+/).pop()
+      root.metered = code === 0 && (value === "1" || value === "3")
+      root.meteredCheckedAt = Date.now()
+      root.pumpFetch()
+    }
   }
 
-  function display(path, assetId) {
-    currentPath = path
-    currentAssetId = assetId
+  // ------------------------------------------------------------ cache
+
+  function refreshCachedFiles() {
+    if (!listCacheProc.running) listCacheProc.running = true
+  }
+
+  Process {
+    id: listCacheProc
+    command: ["bash", "-c", 'ls -t "$1"/*.* 2>/dev/null', "_", root.cacheDir]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var lines = String(text || "").split("\n")
+        var out = []
+        for (var i = 0; i < lines.length; i++) {
+          var p = lines[i].trim()
+          var id = Model.assetIdFromPath(p)
+          if (p !== "" && id !== "") out.push({ path: p, id: id })
+        }
+        root.cachedFiles = out
+      }
+    }
+  }
+
+  // Offline fallback: something already on disk that is not on screen.
+  function pickCached(avoid) {
+    var candidates = cachedFiles.filter(function(f) { return avoid.indexOf(f.id) === -1 && excluded.indexOf(f.id) === -1 })
+    if (candidates.length === 0) return null
+    var fresh = candidates.filter(function(f) { return history.indexOf(f.id) === -1 })
+    var list = fresh.length ? fresh : candidates
+    return list[Math.floor(Math.random() * list.length)] || null
+  }
+
+  Process { id: pruneProc; onExited: root.refreshCachedFiles() }
+
+  // ------------------------------------------------------------ display
+
+  function displayOn(target, path, assetId) {
+    setAssignment(target, path, assetId)
     history = Model.pushHistory(history, assetId, 50)
-    showOnAllScreens(path, settings.transition, settings.transitionMs)
-    linkCurrent(path)
-    if (rotateTimer.running) { rotateTimer.restart(); nextChangeAt = Date.now() + rotateTimer.interval }
-    prefetch()
-    pruneProc.command = [immichScript, "prune", cacheDir, String(settings.cacheKeep)]
+    persistState()
+    showOnTarget(target, path, settings.transition, settings.transitionMs)
+    var primary = target === "*" || (screenNames.length && target === screenNames[0])
+    if (primary) {
+      if (settings.lockScreen === "follow") linkCurrent(path)
+      if (settings.notifyOnChange) {
+        var asset = Model.findAsset(pool ? pool.assets : [], assetId)
+        var text = Model.caption(asset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) })
+        notify(text ? "Now showing: " + text : "Background changed")
+      }
+    }
+    pruneProc.command = [immichScript, "prune", cacheDir, String(Math.max(settings.cacheKeep, settings.prefetchCount + targets.length + 2))]
     pruneProc.running = true
   }
-
-  Process { id: pruneProc }
 
   // Keep Omarchy's notion of "the current background" pointing at what is on
   // screen: the lock screen and theme switcher read this symlink.
@@ -399,19 +749,19 @@ Item {
   Timer {
     id: relinkTimer
     interval: 2500
-    onTriggered: if (root.currentAssetId !== "" && root.currentPath !== "") {
+    onTriggered: if (root.settings.lockScreen === "follow" && root.currentAssetId !== "" && root.currentPath !== "") {
       linkProc.command = ["ln", "-nsf", root.currentPath, root.currentBackgroundLink]
       linkProc.running = true
     }
   }
 
-  function reportImageError(path) {
+  function reportImageError(path, screenName) {
     fail("Could not decode " + Model.fileName(path))
     var id = Model.assetIdFromPath(path)
     if (id !== "") {
       history = Model.pushHistory(history, id, 50)
       Util.execArgv(["rm", "-f", path])
-      if (id === currentAssetId) { currentAssetId = ""; showNext() }
+      if (currentIds().indexOf(id) !== -1) showNext(true)
     }
   }
 
@@ -419,17 +769,31 @@ Item {
     paused = value === true
   }
 
-  // ------------------------------------------------------------ screens
+  // ---- actions on the photo currently on screen (primary target)
 
-  function showOnAllScreens(path, kind, ms) {
-    var list = wallpapers.instances
-    for (var i = 0; i < list.length; i++) list[i].show(path, kind, ms)
+  function openCurrent() {
+    if (currentUrl !== "") Util.execArgv(["xdg-open", currentUrl])
   }
 
-  Variants {
-    id: wallpapers
-    model: Quickshell.screens
-    Wallpaper { service: root }
+  function copyCurrentLink() {
+    if (currentUrl === "") return
+    Util.execArgv(["wl-copy", "--", currentUrl])
+    notify("Link copied")
+  }
+
+  function excludeCurrent() {
+    var ids = currentIds()
+    if (ids.length === 0) return
+    var next = excluded.slice()
+    for (var i = 0; i < ids.length; i++) if (next.indexOf(ids[i]) === -1) next.push(ids[i])
+    excluded = next
+    persistState()
+    showNext(true)
+  }
+
+  function clearExcluded() {
+    excluded = []
+    persistState()
   }
 
   // Something outside the plugin chose a background (omarchy-theme-bg-set,
@@ -437,9 +801,8 @@ Item {
   function showExternal(path, instant) {
     path = String(path || "").trim()
     if (path === "") return
-    currentPath = path
-    currentAssetId = ""
-    showOnAllScreens(path, instant ? "none" : settings.transition, settings.transitionMs)
+    assignments = ({ "*": { path: path, id: "" } })
+    showOnTarget("*", path, instant ? "none" : settings.transition, settings.transitionMs)
   }
 
   Process {
@@ -450,13 +813,12 @@ Item {
       onStreamFinished: {
         var path = String(text || "").trim()
         if (path === "") return
-        // Our own cached image survives a shell restart as the current one.
+        // Our own cached photo survives a shell restart as the current one.
         var id = Model.assetIdFromPath(path)
         if (id !== "" && path.indexOf(root.cacheDir) === 0) {
-          root.currentPath = path
-          root.currentAssetId = id
+          root.assignments = ({ "*": { path: path, id: id } })
           root.history = Model.pushHistory(root.history, id, 50)
-          root.showOnAllScreens(path, "none", 0)
+          root.showOnTarget("*", path, "none", 0)
         } else {
           root.showExternal(path, true)
         }
@@ -478,8 +840,6 @@ Item {
     Util.execDetached("background=$(omarchy-theme-bg-switcher); [[ -n $background ]] && omarchy-theme-bg-set \"$background\"")
   }
 
-  // Same contract as omarchy.background, so omarchy-theme-set and
-  // omarchy-theme-bg-set keep working unchanged.
   // Quickshell binds an IPC target to the first handler registered for it.
   // When the stock renderer is switched off after this one loaded, the
   // handler is re-registered so the target lands here.
@@ -494,6 +854,8 @@ Item {
     onTriggered: root.reclaimBackgroundIpc()
   }
 
+  // Same contract as omarchy.background, so omarchy-theme-set and
+  // omarchy-theme-bg-set keep working unchanged.
   IpcHandler {
     id: backgroundIpc
     target: "background"
@@ -504,9 +866,9 @@ Item {
     function transition(fromPath: string, path: string): void { root.showExternal(path, false) }
     function themeTransition(fromPath: string, path: string, finalPath: string, colorsB64: string, shellB64: string): void {
       root.applyThemePayload(colorsB64, shellB64)
-      // With albums configured the new theme gets a fresh photo rather than
+      // With photos configured the new theme gets a fresh one rather than
       // the theme's own wallpaper; otherwise behave exactly like Omarchy.
-      if (root.ready && root.poolSize > 0) root.showNext()
+      if (root.ready && root.poolSize > 0) root.showNext(true)
       else root.showExternal(finalPath || path, false)
     }
   }
@@ -514,13 +876,17 @@ Item {
   IpcHandler {
     target: "immich-background"
 
-    function next(): void { root.showNext() }
+    function next(): void { root.showNext(true) }
     function pause(): void { root.setPaused(true) }
     function resume(): void { root.setPaused(false) }
     function toggle(): void { root.setPaused(!root.paused) }
     function refreshPool(): void { root.refreshPool(true) }
     function status(): string { return root.statusText }
     function current(): string { return root.currentPath }
+    function link(): string { return root.currentUrl }
+    function open(): void { root.openCurrent() }
+    function copy(): void { root.copyCurrentLink() }
+    function exclude(): void { root.excludeCurrent() }
   }
 
   // ------------------------------------------------------------ takeover
@@ -556,11 +922,14 @@ Item {
       root.takeOver()
       reclaimTimer.restart()
       root.refreshKeyState()
+      root.refreshCachedFiles()
+      stateFile.reload()
       poolFile.reload()
     }
   }
 
   onReadyChanged: if (ready) { checkConnection(); ensureReady() }
+  onScreenNamesChanged: if (settings.perMonitor && ready && poolSize > 0) Qt.callLater(function() { root.showNext(true) })
 
   Component.onCompleted: {
     Util.execArgv(["mkdir", "-p", stateDir, cacheDir])
