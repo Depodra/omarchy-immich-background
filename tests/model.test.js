@@ -45,3 +45,10 @@ test("overlayLines: place · date, file name, album; nothing for missing assets"
   assert.equal(m.normalize({ captionOverlay: "top-left" }).captionOverlay, "top-left")
   assert.ok(m.displaySummary(m.normalize({ captionOverlay: "top-left" })).endsWith("caption"))
 })
+
+test("needsServer: shared links alone need no key, anything else does", () => {
+  assert.equal(m.needsServer(m.normalize({ sharedLinks: ["https://p/share/k"] })), false)
+  assert.equal(m.needsServer(m.normalize({ serverUrl: "https://x", sharedLinks: ["https://p/share/k"] })), false)
+  assert.equal(m.needsServer(m.normalize({ serverUrl: "https://x", albumIds: ["a"] })), true)
+  assert.equal(m.needsServer(m.normalize({ minRating: 3 })), true)
+})

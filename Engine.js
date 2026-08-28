@@ -16,7 +16,7 @@
 //   screenAttached { screen }                a wallpaper surface was created
 //   cacheListed { files: [{path,id}] }       contents of the cache directory
 //   gates { download, cacheOnly }            may download / prefer the cache
-//   showNext { force }                       change the photo on every target
+//   showNext                                 change the photo on every target
 //   pump                                     retry the fetch queue (after backoff)
 //   fetched { id, path }                     the in-flight download landed
 //   fetchFailed { id, reason }               the in-flight download failed
@@ -27,7 +27,9 @@
 //
 // Commands:
 //   fetch { id, purpose, target, share }     start one download (only when idle)
-//   display { target, path, id, mode }       mode: photo | restore | external
+//   display { target, path, id, mode, primary [, instant] }
+//                                            mode: photo | restore | external; primary is true
+//                                            for "*" or the first screen; instant only for external
 //   persist { history, excluded }            history or excluded changed
 //   prune { keep }                           trim the cache after a photo shows
 //   removeFile { path }                      delete a file that would not decode

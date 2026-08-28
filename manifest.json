@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "immich-background",
   "name": "Immich Background",
-  "version": "0.1.0",
-  "author": "depodra",
+  "version": "0.2.0",
+  "author": "Shawn McEwan",
   "license": "MIT",
-  "description": "Rotates the desktop background through photos from one or more albums on your Immich server, with a choice of change animations and a laptop-friendly power profile.",
+  "description": "Rotates the desktop background through photos from your Immich server: albums, favourites, loose photos and shared links, narrowed by people, tags, rating, date or orientation. Crossfade, slide, wipe or zoom between them, one photo per screen if you like, with an optional photo-details overlay, a laptop-friendly power profile and an offline cache.",
   "kinds": [
     "service",
     "bar-widget"
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Immich Background",
-    "description": "Immich server, album selection, rotation interval and change animation for the desktop background.",
+    "description": "Immich server and API key (with a permission check), photo sources and filters, rotation, animation and fit, per-screen photos, lock screen, photo details overlay, download size.",
     "category": "Appearance",
     "aliases": [
       "immich",

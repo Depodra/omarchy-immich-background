@@ -53,7 +53,7 @@ var PERMISSIONS = [
   { id: "album.read",     required: true,  feature: "Listing your albums",            without: "Cannot list albums or verify the key" },
   { id: "asset.read",     required: true,  feature: "Indexing photos from every source and filter", without: "Cannot find any photos" },
   { id: "asset.view",     required: true,  feature: "Preview and Full size downloads", without: "Cannot download previews" },
-  { id: "asset.download", required: false, feature: "The Original image size",        without: "Original quality unavailable" },
+  { id: "asset.download", required: false, feature: "The Original image size (and the full-size fallback)", without: "Original quality unavailable" },
   { id: "user.read",      required: false, feature: "Naming the account in the panel", without: "Account name not shown" },
   { id: "person.read",    required: false, feature: "The People filter",              without: "People filter disabled" },
   { id: "tag.read",       required: false, feature: "The Tags filter",                without: "Tags filter disabled" }
@@ -305,9 +305,7 @@ function displaySummary(settings) {
 function overlayLines(asset, formatDate) {
   if (!asset) return []
   var lines = []
-  var place = [asset.city, asset.country].filter(function(p) { return p && String(p) !== "" }).join(", ")
-  var when = formatTaken(asset, formatDate)
-  var first = [place, when].filter(function(x) { return x !== "" }).join(" · ")
+  var first = [placeOf(asset), formatTaken(asset, formatDate)].filter(function(x) { return x !== "" }).join(" · ")
   if (first) lines.push(first)
   if (asset.name) lines.push(String(asset.name))
   if (asset.album) lines.push(String(asset.album))
@@ -329,6 +327,14 @@ function parseSharedLink(text) {
 
 // True when there is at least one source of photos to draw from. Filters
 // alone (rating, people, tags, dates) make the whole library the source.
+// Sources and filters that need the API (and so a key), as opposed to
+// shared links, which authenticate themselves.
+function needsServer(settings) {
+  return settings.albumIds.length > 0 || settings.includeFavorites || settings.notInAlbum
+    || settings.personIds.length > 0 || settings.tagIds.length > 0
+    || settings.minRating > 0 || settings.takenAfter !== "" || settings.takenBefore !== ""
+}
+
 function hasSource(settings) {
   return settings.albumIds.length > 0 || settings.includeFavorites || settings.notInAlbum
     || settings.sharedLinks.length > 0 || settings.personIds.length > 0 || settings.tagIds.length > 0
@@ -511,10 +517,15 @@ function formatTaken(asset, formatDate) {
 }
 
 // "Lisbon, Portugal · 12 Mar 2024" style caption for a pool asset.
+// "City, Country" from whatever parts the asset has, or "".
+function placeOf(asset) {
+  return [asset.city, asset.country].filter(function(p) { return p && String(p) !== "" }).join(", ")
+}
+
 function caption(asset, formatDate) {
   if (!asset) return ""
   var parts = []
-  var place = [asset.city, asset.country].filter(function(p) { return p && String(p) !== "" }).join(", ")
+  var place = placeOf(asset)
   if (place) parts.push(place)
   var when = formatTaken(asset, formatDate)
   if (when) parts.push(when)

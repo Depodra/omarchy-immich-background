@@ -21,7 +21,8 @@ test("transitions", () => {
     ["later server failures keep the first clock", Link.failed(at("unreachable", { since: "10:05", failures: 1 }), "server", "10:09"), at("unreachable", { since: "10:05", failures: 2 })],
     ["server failure without a key stays no-key", Link.failed(at("no-key"), "server", "10:05"), at("no-key", { since: "10:05", failures: 1 })],
     ["auth failure means no key", Link.failed(at("online"), "auth", "10:05", "rejected"), at("no-key", { detail: "rejected" })],
-    ["check failure shows the message, counts no outage", Link.failed(at("checking"), "check", "10:05", "Connection refused"), at("unreachable", { detail: "Connection refused" })],
+    ["parse failure shows the message, counts no outage", Link.failed(at("checking"), "parse", "10:05", "Not JSON"), at("unreachable", { detail: "Not JSON" })],
+    ["unreachable check counts an outage and keeps the message", Link.failed(at("checking"), "server", "10:05", "Connection refused"), at("unreachable", { since: "10:05", failures: 1, detail: "Connection refused" })],
     ["note only changes the detail", Link.note(at("online"), "Enter the server URL"), at("online", { detail: "Enter the server URL" })]
   ]
   for (const [name, got, want] of cases) assert.deepEqual(got, want, name)
@@ -52,7 +53,8 @@ const S = (link, settings, o = {}) => Link.statusText(...args(link, settings, o)
 test("statusText ladder keeps today's wording and priority", () => {
   const rows = [
     ["no key beats everything", at("no-key"), {}, { indexing: true, paused: true }, "No API key stored"],
-    ["no key is silent for shared-only", at("no-key"), { serverUrl: "", sharedLinks: ["https://p/share/k"] }, {}, "12 photos · next in 5 min"],
+    ["no key is silent for shared-only", at("no-key"), { albumIds: [], sharedLinks: ["https://p/share/k"] }, {}, "12 photos · next in 5 min"],
+    ["no key with a shared link and an album needs the key", at("no-key"), { sharedLinks: ["https://p/share/k"] }, {}, "No API key stored"],
     ["no server url", at("checking"), { serverUrl: "", albumIds: [] }, {}, "Not configured"],
     ["server but no source", at("online"), { albumIds: [] }, { indexing: true }, "Choose an album, favourites or a filter"],
     ["connection error", at("unreachable", { detail: "Connection refused" }), {}, { indexing: true }, "Connection refused"],
@@ -87,7 +89,8 @@ test("gates: rotate, download, cacheOnly", () => {
   assert.equal(G(at("online"), { onBattery: "pause" }, { onBattery: true }).rotate, false)
   assert.equal(G(at("online"), { onBattery: "slow" }, { onBattery: true }).intervalMs, 60 * 60000)
   assert.equal(G(at("no-key"), {}).rotate, false)
-  assert.equal(G(at("no-key"), { serverUrl: "", sharedLinks: ["https://p/share/k"] }).rotate, true)
+  assert.equal(G(at("no-key"), { albumIds: [], sharedLinks: ["https://p/share/k"] }).rotate, true, "shared links alone need no key, even with a saved URL")
+  assert.equal(G(at("no-key"), { sharedLinks: ["https://p/share/k"] }).rotate, false, "an album source still needs the key")
 })
 
 test("serverSummary: host plus the most useful thing about the link", () => {

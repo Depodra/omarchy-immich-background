@@ -20,6 +20,8 @@ theme, and is built to sit quietly on a laptop battery.
   source.
 - **Never show again** for a photo you would rather not see, and an order
   choice: shuffle, newest first, or oldest first.
+- **Check permissions** in the panel lists what your API key can do, feature
+  by feature, and greys out what it cannot.
 
 **How it looks**
 - **Animation** — crossfade, slide, wipe, zoom, or an instant cut, at the
@@ -32,12 +34,18 @@ theme, and is built to sit quietly on a laptop battery.
 - **Ken Burns** slow zoom, optional — and only while on mains power.
 - **Lock screen** follows the desktop or keeps a fixed image of your choice.
 - **Notify on change** with where and when the photo was taken, off by default.
+- **Photo details on the background** — where and when it was taken, the
+  file name and the album, in a corner of the desktop; off by default.
 - **Now showing** in the panel: thumbnail, caption, *Open in Immich*, *Copy link*.
+- A panel that folds: every section collapses to a one-line summary and
+  remembers how you left it.
 
 **Laptop-friendly**
-- Nothing polls. One timer fires per interval; the next photos are fetched
-  right after the current ones are shown, so a change never waits on the
-  network. A once-a-minute clock check notices a resume from sleep.
+- Almost nothing polls. One timer fires per interval; the next photos are
+  fetched right after the current ones are shown, so a change never waits on
+  the network. A once-a-minute clock check notices a resume from sleep, and
+  while rotating with *Pause downloads on metered connections* on, the
+  NetworkManager metered flag is read once a minute.
 - **On battery** rotate half as often or pause (UPower events, not sysfs).
 - **Only change when the desktop can be seen** — no download while the screen
   is off or a window is fullscreen.
@@ -46,8 +54,10 @@ theme, and is built to sit quietly on a laptop battery.
   ready for the train.
 - Images are decoded at the screen's pixel size, never the original's; the
   default download is Immich's server-rendered preview, not a 20 MB original.
-- A failing server backs off (30 s → 10 min) and the status line says
-  *Server unreachable since 09:12*; cached photos keep rotating meanwhile.
+- A failing server — whether the connection check, the index or a download
+  failed — backs off (30 s → 10 min) and the status line says *Server
+  unreachable since 09:12*; cached photos keep rotating meanwhile. A rejected
+  key is reported, not retried.
 
 **Plays nicely with Omarchy**
 - `omarchy theme set`, `omarchy theme bg set`, the lock screen and the
@@ -81,7 +91,8 @@ Then click the picture icon in the bar:
 
 1. **Server** → *Edit…* — your Immich URL and an API key (permissions below).
    *Check permissions* lists what the stored key can do, feature by feature;
-   it also runs on its own after every successful connection.
+   it also runs on its own after every successful connection. Shared links
+   alone need neither.
 2. **Photos to draw from** — tick albums, favourites, loose photos, or paste a
    shared link. Narrow with **Filters** if you like.
 3. **Rotation**, **Display** and **Downloads** — interval, order, battery
@@ -100,10 +111,10 @@ The first photo appears as soon as a source is chosen.
 | What | How |
 |------|-----|
 | Next photo | double-click the desktop, middle-click the bar icon, `n` in the panel, or `omarchy-shell immich-background next` |
-| Pause / resume | right-click the bar icon, `p` in the panel, or `omarchy-shell immich-background toggle` |
+| Pause / resume | right-click the bar icon, `p` in the panel, or `omarchy-shell immich-background toggle` (also `pause` · `resume`) |
 | Open this photo in Immich | `o` in the panel, or `omarchy-shell immich-background open` |
 | Copy its link | *Copy link* in the panel, or `omarchy-shell immich-background copy` |
-| Never show this photo again | *Never show again*, or `omarchy-shell immich-background exclude` |
+| Never show this photo again | *Never show again*, or `omarchy-shell immich-background exclude` — the photo under *Now showing* (the first screen's, when each screen has its own) |
 | Theme switcher | right double-click the desktop |
 | Omarchy's own background picker | middle double-click the desktop |
 | Re-index the sources | *Re-index* in the panel, or `omarchy-shell immich-background refreshPool` |
@@ -125,25 +136,28 @@ what you use. Each permission maps to a single endpoint the plugin calls:
 | `album.read` | `GET /api/albums` — listing your albums in the panel (and verifying the key) |
 | `asset.read` | `POST /api/search/metadata` — indexing photos from albums, favourites, loose photos and every filter |
 | `asset.view` | `GET /api/assets/{id}/thumbnail?size=preview\|fullsize` — the *Preview* and *Full size* downloads |
-| `asset.download` | `GET /api/assets/{id}/original` — the *Original* download, and the fallback when a full-size rendition is unavailable |
 
 Optional:
 
 | Permission | Enables |
 |------------|---------|
+| `asset.download` | `GET /api/assets/{id}/original` — the *Original* image size, and the fallback when a full-size rendition is unavailable |
 | `user.read` | the panel naming the account the key belongs to (`GET /api/users/me`); without it the key is verified against `/api/albums` |
 | `person.read` | the *People* filter (`GET /api/people`) |
 | `tag.read` | the *Tags* filter (`GET /api/tags`) |
 
-Options a key cannot back are greyed out with the permission they need:
-the *People* and *Tags* filters, and the *Original file* image size.
+*Check permissions* probes each of these with one request (a `403` means
+missing; a request that could not complete shows as unknown and never
+disables anything). Options a key cannot back are disabled with the
+permission they need: the *People* and *Tags* filters are greyed out, and
+*Original file* disappears from the image-size choices.
 
 `GET /api/server/version` is public. Shared links authenticate with their own
 key (`x-immich-share-key`) and need no API key.
 
 Nothing is ever written to the server: no upload, update, delete or album
-permission is required, and a key restricted to the four required permissions
-cannot do more than read the albums it can see.
+permission is required, and a key restricted to the three required
+permissions cannot do more than read the albums it can see.
 
 ## How it works
 
@@ -170,14 +184,16 @@ CONTEXT.md       the vocabulary (pool, target, fetch job, gates, lane, …)
   filters, built from `POST /api/search/metadata` (paginated, `type: IMAGE`,
   EXIF for orientation, date and place; one query per source, one per star
   level for a minimum rating; `GET /api/shared-links/me` for shared links),
-  de-duplicated by id. It is cached in `pool.json` and rebuilt whenever a
-  source or filter changes, or every 12 hours.
+  de-duplicated by id, each asset tagged with the album it came from. It is
+  cached in `pool.json` and rebuilt whenever a source or filter changes, or
+  in the background at the first change after it turns 12 hours old.
 - Each change picks ids that have not been shown recently (or the next ones in
   date order), downloads them into `~/.cache/immich-background/` through a
-  one-at-a-time queue, shows them, then tops the queue back up. The newest 30
-  files (or more, if you download further ahead) are kept.
-- `state.json` remembers the recent history and the *never show again* list
-  across restarts.
+  one-at-a-time queue, shows them, then tops the queue back up to *Download
+  ahead* (or one per screen, whichever is more). The newest 30 files (or
+  more, if you download further ahead) are kept.
+- `state.json` remembers the last 50 photos shown and the *never show again*
+  list across restarts; `ui.json` remembers which panel sections are open.
 - `preview` downloads Immich's ~1440 px rendition; `fullsize` the
   server-rendered full-resolution image (falls back to the original);
   `original` the file as uploaded.

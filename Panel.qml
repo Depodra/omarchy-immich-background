@@ -10,12 +10,12 @@ import "Link.js" as Link
 // panel only draws it and writes changes back through service.saveSettings.
 Panel {
   id: root
-  moduleName: "immich-background"
+  moduleName: Model.PLUGIN_ID
   ipcTarget: ""
   manageIpc: false
 
   readonly property var service: bar && bar.shell && typeof bar.shell.serviceFor === "function"
-    ? bar.shell.serviceFor("immich-background") : null
+    ? bar.shell.serviceFor(Model.PLUGIN_ID) : null
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
@@ -98,7 +98,7 @@ Panel {
     slotSize: Style.bar.statusSlot
     onPressed: function(b) {
       if (!root.service) { root.toggle(); return }
-      if (b === Qt.MiddleButton) root.service.showNext(true)
+      if (b === Qt.MiddleButton) root.service.showNext()
       else if (b === Qt.RightButton) root.service.setPaused(!root.service.paused)
       else root.toggle()
     }
@@ -268,7 +268,7 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (!root.service) return
-        if (t === "n" || t === "N") root.service.showNext(true)
+        if (t === "n" || t === "N") root.service.showNext()
         else if (t === "p" || t === "P") root.service.setPaused(!root.service.paused)
         else if (t === "o" || t === "O") root.service.openCurrent()
       }
@@ -387,7 +387,7 @@ Panel {
             Flow {
               width: parent.width
               spacing: Style.space(6)
-              Action { text: "Next"; onClicked: root.service.showNext(true) }
+              Action { text: "Next"; onClicked: root.service.showNext() }
               Action { text: "Open in Immich…"; enabled: root.service && root.service.currentUrl !== ""; onClicked: root.service.openCurrent() }
               Action { text: "Copy link"; enabled: root.service && root.service.currentUrl !== ""; onClicked: root.service.copyCurrentLink() }
               Button { text: "Never show again"; foreground: root.urgent; onClicked: root.service.excludeCurrent() }
@@ -467,7 +467,7 @@ Panel {
                 }
               }
               Caption {
-                text: "Create the key in Immich under Account settings → API keys with album.read, asset.read, asset.view and asset.download. Optional: user.read (names the account), person.read and tag.read (filters)."
+                text: "Create the key in Immich under Account settings → API keys with album.read, asset.read and asset.view. Optional: asset.download (Original size), user.read (names the account), person.read and tag.read (filters)."
               }
               Row {
                 spacing: Style.space(8)

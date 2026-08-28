@@ -17,8 +17,6 @@
 //   failures: consecutive server failures, drives Model.backoffMs
 //   detail:   the connection error to show, or ""
 
-var PHASES = ["unconfigured", "no-key", "checking", "online", "unreachable"]
-
 function initial() {
   return { phase: "unconfigured", since: "", failures: 0, detail: "" }
 }
@@ -50,15 +48,16 @@ function ok(link) {
 }
 
 // reason: "server"  a call timed out or the server answered with an error;
-//                   counts towards backoff and marks the outage start
+//                   counts towards backoff and marks the outage start.
+//                   detail, when given, is shown as the connection error
 //         "auth"    the key was rejected
-//         anything else (a failed connection check, bad JSON): the link
-//                   is unusable but no outage is counted
+//         anything else (bad JSON, usage): the link is unusable but no
+//                   outage is counted
 function failed(link, reason, clock, detail) {
   if (reason === "auth") return make("no-key", "", 0, detail || link.detail)
   if (reason === "server") {
     var phase = link.phase === "no-key" ? "no-key" : "unreachable"
-    return make(phase, link.since || clock, link.failures + 1, link.detail)
+    return make(phase, link.since || clock, link.failures + 1, detail || link.detail)
   }
   return make("unreachable", link.since, link.failures, detail || link.detail)
 }
@@ -79,8 +78,10 @@ function keyChecked(link) {
   return link.phase !== "unconfigured"
 }
 
+// Shared links carry their own key, so a configuration made only of them
+// works without an API key even when a server URL is saved.
 function sharedOnly(settings) {
-  return settings.serverUrl === "" && settings.sharedLinks.length > 0
+  return settings.sharedLinks.length > 0 && !Model.needsServer(settings)
 }
 
 function ready(link, settings) {

@@ -40,9 +40,10 @@ PanelWindow {
 
   readonly property string fillMode: service ? service.settings.fillMode : "crop"
   readonly property string captionPosition: service ? service.settings.captionOverlay : "off"
-  // Re-evaluated whenever the engine state changes, so the caption follows
-  // the assignment for this screen.
-  readonly property var asset: service && service.engine ? service.assetForScreen(screenName) : null
+  // Looked up from the file actually on screen (not the assignment, which
+  // moves ahead of the crossfade), so the caption never describes a photo
+  // that has not landed yet.
+  readonly property var asset: service && service.pool ? service.assetForPath(shown) : null
   readonly property var captionLines: captionPosition !== "off"
     ? Model.overlayLines(asset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleLongDate) }) : []
   readonly property bool kenBurns: service ? service.kenBurnsActive : false
@@ -78,7 +79,7 @@ PanelWindow {
   }
 
   function failed(path) {
-    if (service && typeof service.reportImageError === "function") service.reportImageError(path, screenName)
+    if (service && typeof service.reportImageError === "function") service.reportImageError(path)
   }
 
   NumberAnimation {

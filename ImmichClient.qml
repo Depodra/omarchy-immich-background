@@ -11,10 +11,13 @@ import Quickshell.Io
 //           "server" (anything else: unreachable, HTTP error, timeout)
 //
 // Two lanes, each one Process at a time: the query lane (check, lists, key
-// storage) is coalesced per verb so a panel that asks twice gets one run;
-// the transfer lane (pool, fetch, prune) never drops a job. A slow download
-// therefore never blocks loading albums. Exit 3 clears the caller's notion
-// of a stored key through keyMissing, so no call site checks for it.
+// storage) is coalesced — an identical call (same verb, arguments and
+// environment) already queued or running is shared, and every caller's
+// callback still fires with the one result; a call with different
+// arguments (a new URL, another key) queues behind it. The transfer lane
+// (pool, fetch, prune) never coalesces. A slow download therefore never
+// blocks loading albums. Exit 3 clears the stored-key state through
+// keyMissing, so no call site has to do that itself.
 Item {
   id: client
 
@@ -24,7 +27,6 @@ Item {
   property var env: ({})
 
   readonly property bool busy: query.active || transfer.active
-  readonly property bool fetching: transfer.active && transfer.current !== null && transfer.current.verb === "fetch"
 
   signal keyMissing()
 
@@ -41,14 +43,23 @@ Item {
     stderr: StdioCollector { waitForEnd: true }
 
     function submit(job) {
-      if (coalesce && (matches(current, job) || queue.some(function(q) { return matches(q, job) }))) return
+      job.cbs = typeof job.cb === "function" ? [job.cb] : []
+      if (coalesce) {
+        var same = matches(current, job) ? current : null
+        if (!same) for (var i = 0; i < queue.length; i++) if (matches(queue[i], job)) { same = queue[i]; break }
+        if (same) { same.cbs = same.cbs.concat(job.cbs); return }
+      }
       var next = queue.slice()
       next.push(job)
       queue = next
       pump()
     }
 
-    function matches(a, b) { return a !== null && a !== undefined && a.verb === b.verb }
+    function matches(a, b) {
+      return a !== null && a !== undefined && a.verb === b.verb
+        && JSON.stringify(a.command) === JSON.stringify(b.command)
+        && JSON.stringify(a.environment || {}) === JSON.stringify(b.environment || {})
+    }
 
     function pump() {
       if (current !== null || queue.length === 0) return
@@ -67,7 +78,7 @@ Item {
       var err = String(stderr.text || "").trim()
       var result = client.decode(code, text, err, job.expectJson === true)
       if (result.reason === "auth") client.keyMissing()
-      if (typeof job.cb === "function") job.cb(result)
+      for (var i = 0; i < job.cbs.length; i++) job.cbs[i](result)
       pump()
     }
   }

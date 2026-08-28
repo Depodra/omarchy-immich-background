@@ -190,15 +190,16 @@ Item {
   // download, cacheOnly }. One derivation for the timer, the Engine's
   // download gate, the status line and the panel.
   readonly property var poolState: ({ size: poolSize, loaded: poolLoaded, indexing: indexing })
-  readonly property var gate: Link.gates(link, settings, { onBattery: onBattery }, { metered: metered }, paused, poolState)
-  readonly property bool ready: gate.ready
-  readonly property bool rotating: gate.rotate
-  readonly property int tickMs: gate.intervalMs
+  readonly property var power: ({ onBattery: onBattery })
+  readonly property var network: ({ metered: metered })
+  readonly property var gates: Link.gates(link, settings, power, network, paused, poolState)
+  readonly property bool ready: gates.ready
+  readonly property bool rotating: gates.rotate
+  readonly property int tickMs: gates.intervalMs
   readonly property bool active: ready && !paused && poolSize > 0
-  readonly property string statusText: Link.statusText(link, settings, { onBattery: onBattery }, { metered: metered }, paused, poolState,
-    { now: clockNow, nextChangeAt: nextChangeAt })
-  readonly property bool downloadGate: gate.download
-  readonly property bool cacheOnly: gate.cacheOnly
+  readonly property string statusText: Link.statusText(link, settings, power, network, paused, poolState, { now: clockNow, nextChangeAt: nextChangeAt })
+  readonly property bool downloadGate: gates.download
+  readonly property bool cacheOnly: gates.cacheOnly
   onDownloadGateChanged: syncGates()
   onCacheOnlyChanged: syncGates()
   function syncGates() { dispatch({ type: "gates", download: downloadGate, cacheOnly: cacheOnly }) }
@@ -212,9 +213,10 @@ Item {
     if (lastError !== "") console.warn("immich-background: " + lastError)
   }
 
-  // A server outage: counted for backoff, retried by retryTimer.
-  function serverFailed(message) {
-    link = Link.failed(link, "server", Model.formatClock(new Date()))
+  // A server outage: counted for backoff, retried by retryTimer. `detail`
+  // is the connection error to show in the Server section, if any.
+  function serverFailed(message, detail) {
+    link = Link.failed(link, "server", Model.formatClock(new Date()), detail || "")
     fail(message)
     retryTimer.interval = Model.backoffMs(link.failures)
     retryTimer.restart()
@@ -233,7 +235,8 @@ Item {
     interval: 30000
     onTriggered: {
       if (!root.ready) return
-      if (Model.poolStale(root.pool, root.settings, Date.now() / 1000)) root.refreshPool(true)
+      if (root.link.detail !== "" && root.serverUsable()) root.checkConnection()
+      else if (Model.poolStale(root.pool, root.settings, Date.now() / 1000)) root.refreshPool(true)
       else root.dispatch({ type: "pump" })
     }
   }
@@ -282,8 +285,13 @@ Item {
 
   // ------------------------------------------------------------ server
 
+  // A function, not a bound property: it is read from change handlers
+  // (onReadyChanged) that can run before sibling bindings have caught up
+  // with the link, and a stale false here would skip the connection check.
+  function serverUsable() { return settings.serverUrl !== "" && Link.hasKey(link) }
+
   function checkConnection() {
-    if (settings.serverUrl === "" || !hasApiKey) return
+    if (!serverUsable()) return
     link = Link.checking(link)
     client.check(function(r) {
       var parsed = r.json
@@ -296,8 +304,8 @@ Item {
         root.ensureReady()
       } else {
         var message = parsed && parsed.error ? String(parsed.error) : (r.stderr || "Connection failed")
-        // A rejected key already moved the link to no-key through keyMissing.
-        root.link = Link.failed(root.link, r.reason === "auth" ? "auth" : "check", "", message)
+        if (r.reason === "server") serverFailed(message, message)
+        else root.link = Link.failed(root.link, r.reason, "", message)
       }
     })
   }
@@ -305,7 +313,7 @@ Item {
   // Seven cheap requests that tell the panel which features the stored key
   // can back. Runs after every successful connection check and on demand.
   function checkPermissions() {
-    if (settings.serverUrl === "" || !hasApiKey) return
+    if (!serverUsable()) return
     permissionsChecking = true
     client.permissions(function(r) {
       root.permissionsChecking = false
@@ -326,7 +334,7 @@ Item {
   }
 
   function loadAlbums() {
-    if (settings.serverUrl === "" || !hasApiKey) return
+    if (!serverUsable()) return
     client.albums(function(r) {
       var list = root.parseList(r, "Album list")
       if (list) { root.albums = list; root.albumsLoaded = true }
@@ -334,7 +342,7 @@ Item {
   }
 
   function loadPeople() {
-    if (settings.serverUrl === "" || !hasApiKey) return
+    if (!serverUsable()) return
     client.people(function(r) {
       var list = root.parseList(r, "People list (needs person.read)")
       if (list) { root.people = list; root.peopleLoaded = true }
@@ -342,7 +350,7 @@ Item {
   }
 
   function loadTags() {
-    if (settings.serverUrl === "" || !hasApiKey) return
+    if (!serverUsable()) return
     client.tags(function(r) {
       var list = root.parseList(r, "Tag list (needs tag.read)")
       if (list) { root.tags = list; root.tagsLoaded = true }
@@ -414,16 +422,18 @@ Item {
   readonly property string currentPath: primaryAssignment ? String(primaryAssignment.path) : ""
   readonly property string currentAssetId: primaryAssignment ? String(primaryAssignment.id) : ""
   readonly property var currentAsset: currentAssetId !== "" && pool ? Model.findAsset(pool.assets, currentAssetId) : null
-  readonly property string currentCaption: Model.caption(currentAsset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) })
+  readonly property string currentCaption: Model.caption(currentAsset, formatDate)
+
+  function formatDate(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) }
   readonly property string currentUrl: Model.photoUrl(settings.serverUrl, currentAsset)
 
   function currentIds() { return Engine.currentIds(engine) }
 
-  // The pool asset a given screen is showing, or null for an external
-  // background or nothing yet.
-  function assetForScreen(screenName) {
-    var a = Engine.assignmentFor(engine, screenName)
-    return a && a.id && pool ? Model.findAsset(pool.assets, String(a.id)) : null
+  // The pool asset behind a cached file path, or null for an external
+  // background. Wallpaper asks with the path it is actually showing.
+  function assetForPath(path) {
+    var id = Model.assetIdFromPath(path)
+    return id !== "" && pool ? Model.findAsset(pool.assets, id) : null
   }
 
   function showOnTarget(target, path, kind, ms) {
@@ -461,7 +471,7 @@ Item {
   // runs before sibling bindings have caught up, so a bound context would
   // still hold the old gate.
   function schedCtx() {
-    var g = gate
+    var g = gates
     return {
       rotate: g.rotate,
       showable: g.ready && poolSize > 0,
@@ -541,6 +551,11 @@ Item {
 
   function changeNow() {
     if (!ready || poolSize === 0) { ensureReady(); return }
+    // A pool past poolRefreshHours is rebuilt in the background; this
+    // change still comes from the one on disk. Deferred: changeNow can run
+    // from a gates change handler, and refreshPool flips `indexing`, which
+    // gates reads.
+    if (Model.poolStale(pool, settings, Date.now() / 1000)) Qt.callLater(function() { root.refreshPool(false) })
     dispatch({ type: "showNext" })
   }
 
@@ -616,7 +631,7 @@ Item {
     if (settings.lockScreen === "follow") linkCurrent(c.path)
     if (settings.notifyOnChange) {
       var asset = Model.findAsset(pool ? pool.assets : [], c.id)
-      var text = Model.caption(asset, function(d) { return Qt.formatDate(d, Qt.DefaultLocaleShortDate) })
+      var text = Model.caption(asset, formatDate)
       notify(text ? "Now showing: " + text : "Background changed")
     }
   }
@@ -624,9 +639,13 @@ Item {
   // Keep Omarchy's notion of "the current background" pointing at what is on
   // screen: the lock screen and theme switcher read this symlink.
   function linkCurrent(path) {
+    pointLinkAt(path)
+    relinkTimer.restart()
+  }
+
+  function pointLinkAt(path) {
     linkProc.command = ["ln", "-nsf", path, currentBackgroundLink]
     linkProc.running = true
-    relinkTimer.restart()
   }
 
   Process { id: linkProc }
@@ -636,13 +655,10 @@ Item {
   Timer {
     id: relinkTimer
     interval: 2500
-    onTriggered: if (root.settings.lockScreen === "follow" && root.currentAssetId !== "" && root.currentPath !== "") {
-      linkProc.command = ["ln", "-nsf", root.currentPath, root.currentBackgroundLink]
-      linkProc.running = true
-    }
+    onTriggered: if (root.settings.lockScreen === "follow" && root.currentAssetId !== "" && root.currentPath !== "") root.pointLinkAt(root.currentPath)
   }
 
-  function reportImageError(path, screenName) {
+  function reportImageError(path) {
     fail("Could not decode " + Model.fileName(path))
     dispatch({ type: "decodeFailed", path: path })
   }
@@ -663,8 +679,11 @@ Item {
     notify("Link copied")
   }
 
+  // "Never show again" for the photo the panel calls "Now showing": the
+  // primary target's. Under per-monitor the other screens keep theirs.
   function excludeCurrent() {
-    dispatch({ type: "exclude", ids: currentIds() })
+    if (currentAssetId === "") return
+    dispatch({ type: "exclude", ids: [currentAssetId] })
     schedule({ type: "reschedule" })
   }
 
@@ -739,7 +758,7 @@ Item {
       root.applyThemePayload(colorsB64, shellB64)
       // With photos configured the new theme gets a fresh one rather than
       // the theme's own wallpaper; otherwise behave exactly like Omarchy.
-      if (root.ready && root.poolSize > 0) root.showNext(true)
+      if (root.ready && root.poolSize > 0) root.showNext()
       else root.showExternal(finalPath || path, false)
     }
   }
@@ -747,7 +766,7 @@ Item {
   IpcHandler {
     target: "immich-background"
 
-    function next(): void { root.showNext(true) }
+    function next(): void { root.showNext() }
     function pause(): void { root.setPaused(true) }
     function resume(): void { root.setPaused(false) }
     function toggle(): void { root.setPaused(!root.paused) }
@@ -799,7 +818,9 @@ Item {
     }
   }
 
-  onReadyChanged: if (ready) { checkConnection(); ensureReady() }
+  // Deferred: this runs inside the gates → ready propagation, and
+  // checkConnection moves `link`, which gates reads.
+  onReadyChanged: if (ready) Qt.callLater(function() { root.checkConnection(); root.ensureReady() })
 
   Component.onCompleted: {
     Util.execArgv(["mkdir", "-p", stateDir, cacheDir])

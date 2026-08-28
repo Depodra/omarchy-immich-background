@@ -4,7 +4,7 @@
 #   omarchy plugin add https://github.com/Depodra/omarchy-immich-background.git --enable
 #
 #   ./install.sh            copy + enable
-#   ./install.sh --check    run the Model.js smoke test only
+#   ./install.sh --check    run the node suites and the script tests only
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
