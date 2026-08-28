@@ -89,7 +89,7 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: ""
+    text: "\uf03e"
     tooltipText: root.service ? root.service.statusText : "Immich background"
     slotSize: Style.bar.statusSlot
     onPressed: function(b) {
@@ -198,7 +198,7 @@ Panel {
             fontFamily: root.fontFamily
             iconComponent: Component {
               Text {
-                text: ""
+                text: "\uf03e"
                 color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.display
