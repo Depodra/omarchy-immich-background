@@ -101,7 +101,7 @@ Item {
 
   function writeJson(proc, path, value) {
     proc.command = ["bash", "-c",
-      'mkdir -p "$1" && printf \'%s\\n\' "$2" > "$3.tmp" && mv -f "$3.tmp" "$3"',
+      'umask 077 && mkdir -p "$1" && chmod 700 "$1" && printf \'%s\\n\' "$2" > "$3.tmp" && mv -f "$3.tmp" "$3"',
       "_", stateDir, JSON.stringify(value), path]
     proc.running = true
   }
@@ -135,7 +135,9 @@ Item {
         client.prune(cacheDir, c.keep, function() { root.refreshCachedFiles() })
         break
       case "removeFile":
-        Util.execArgv(["rm", "-f", c.path])
+        // Only ever our own downloads. An external wallpaper that fails to
+        // decode is reported, never deleted.
+        if (String(c.path).indexOf(cacheDir + "/") === 0) Util.execArgv(["rm", "-f", c.path])
         break
     }
   }
@@ -204,8 +206,10 @@ Item {
   onCacheOnlyChanged: syncGates()
   function syncGates() { dispatch({ type: "gates", download: downloadGate, cacheOnly: cacheOnly }) }
 
+  // Notification daemons may render markup; photo names and places come
+  // from the server, so strip anything that could be read as a tag.
   function notify(message) {
-    Util.execArgv(["omarchy-notification-send", String(message), "-t", "3000"])
+    Util.execArgv(["omarchy-notification-send", String(message).replace(/[<>&]/g, " "), "-t", "3000"])
   }
 
   function fail(message) {
@@ -856,7 +860,8 @@ Item {
   onReadyChanged: if (ready) Qt.callLater(function() { root.checkConnection(); root.ensureReady() })
 
   Component.onCompleted: {
-    Util.execArgv(["mkdir", "-p", stateDir, cacheDir])
+    // Settings, pool metadata and downloaded photos are personal: user-only.
+    Util.execArgv(["bash", "-c", 'mkdir -p "$@" && chmod 700 "$@"', "_", stateDir, cacheDir])
     dispatch({ type: "screensChanged", screens: screenNames })
     readlinkProc.running = true
   }

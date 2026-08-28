@@ -21,19 +21,27 @@
 #   immich.sh prune  <cache-dir> <keep>
 #
 # Environment: IMMICH_BG_INSECURE=1 skips TLS verification, IMMICH_BG_CACERT
-# names a CA bundle, IMMICH_BG_TIMEOUT overrides the per-request timeout.
+# names a CA bundle, IMMICH_BG_TIMEOUT overrides the connect/API timeout and
+# IMMICH_BG_DOWNLOAD_TIMEOUT the ceiling for one image download.
+#
+# Authenticated requests never follow redirects: curl forwards custom headers
+# such as x-api-key across hosts, so a redirecting server could otherwise be
+# handed the key. Only the unauthenticated /server/version probe follows one.
 # Exit codes: 0 ok, 1 request failed, 2 usage, 3 no API key stored.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CURL_TIMEOUT="${IMMICH_BG_TIMEOUT:-20}"
+DOWNLOAD_TIMEOUT="${IMMICH_BG_DOWNLOAD_TIMEOUT:-600}"
+# Total time allowed for one api() call; cmd_fetch raises it for downloads.
+API_MAX_TIME="$CURL_TIMEOUT"
 url=""
 
 die() { echo "immich.sh: $*" >&2; exit "${2:-1}"; }
 
 API_CFG=""
 POOL_TMP=""
-cleanup() { [[ -n ${API_CFG:-} ]] && rm -f "$API_CFG"; [[ -n ${POOL_TMP:-} ]] && rm -f "$POOL_TMP" "$POOL_TMP.next"; return 0; }
+cleanup() { [[ -n ${API_CFG:-} ]] && rm -f "$API_CFG" "$API_CFG.hdr"; [[ -n ${POOL_TMP:-} ]] && rm -f "$POOL_TMP" "$POOL_TMP.next"; return 0; }
 trap cleanup EXIT
 
 base_url() {
@@ -59,7 +67,7 @@ tls_args() {
 
 # curl with the auth header taken from a temp config file, so the key never
 # appears in the process table. With SHARE_KEY set, the request authenticates
-# as a shared link instead and needs no API key.
+# as a shared link instead and needs no API key. No -L (see the header).
 api() {
   local rc=0 key
   local -a tls
@@ -72,8 +80,15 @@ api() {
   else
     printf 'header = "x-api-key: %s"\nheader = "Accept: application/json"\n' "$key" > "$API_CFG"
   fi
-  if curl -fsSL --max-time "$CURL_TIMEOUT" --config "$API_CFG" "${tls[@]}" "$@"; then rc=0; else rc=$?; fi
-  rm -f "$API_CFG"
+  if curl -fsS --connect-timeout "$CURL_TIMEOUT" --max-time "$API_MAX_TIME" --speed-limit 1 --speed-time 30 \
+      --dump-header "$API_CFG.hdr" --config "$API_CFG" "${tls[@]}" "$@"; then rc=0; else rc=$?; fi
+  # -f only fails on 4xx/5xx; a redirect (which we refuse to follow) would
+  # otherwise pass as an empty success.
+  if (( rc == 0 )) && grep -qE '^HTTP/[0-9.]+ 3[0-9][0-9]' "$API_CFG.hdr" 2>/dev/null; then
+    echo "immich.sh: server redirected the request; the plugin does not follow redirects on authenticated calls" >&2
+    rc=1
+  fi
+  rm -f "$API_CFG" "$API_CFG.hdr"
   API_CFG=""
   return "$rc"
 }
@@ -90,7 +105,7 @@ api_status() {
   key=$(api_key)
   API_CFG=$(mktemp)
   printf 'header = "x-api-key: %s"\nheader = "Accept: application/json"\n' "$key" > "$API_CFG"
-  curl -sS -o /dev/null -w '%{http_code}' --max-time "$CURL_TIMEOUT" --config "$API_CFG" "${tls[@]}" "$@" 2>/dev/null || printf '000'
+  curl -sS -o /dev/null -w '%{http_code}' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" --config "$API_CFG" "${tls[@]}" "$@" 2>/dev/null || printf '000'
   rm -f "$API_CFG"
   API_CFG=""
 }
@@ -293,7 +308,10 @@ cmd_fetch() {
   [[ -n $id && -n $dir ]] || die "fetch needs an asset id and a cache dir" 2
   [[ $id =~ ^[0-9a-fA-F-]{36}$ ]] || die "asset id does not look like a UUID" 2
   if [[ -n $share_url && -n $share_key ]]; then url=$(base_url "$share_url"); export SHARE_KEY="$share_key"; else url=$(base_url "$1"); fi
-  mkdir -p "$dir"
+  # Personal photos: keep the cache and every file in it private to the user.
+  umask 077
+  mkdir -p "$dir" && chmod 700 "$dir"
+  API_MAX_TIME="$DOWNLOAD_TIMEOUT"
   for f in "$dir/$id".*; do
     [[ -s $f ]] && { touch "$f"; printf '%s\n' "$f"; exit 0; }
   done
@@ -305,6 +323,9 @@ cmd_fetch() {
     *)        api -o "$tmp" "$url/api/assets/$id/thumbnail?size=preview" ;;
   esac
   [[ -s $tmp ]] || { rm -f "$tmp"; die "empty download"; }
+  # Only formats Qt's built-in decoders handle. Anything else (SVG, TIFF,
+  # HEIC via plugins) is refused rather than handed to a less-tested decoder;
+  # Immich's preview and fullsize renditions are always JPEG or WebP anyway.
   mime=$(file -b --mime-type "$tmp" 2>/dev/null || echo "")
   case "$mime" in
     image/jpeg) ext=jpg ;;
@@ -312,8 +333,7 @@ cmd_fetch() {
     image/webp) ext=webp ;;
     image/gif) ext=gif ;;
     image/bmp) ext=bmp ;;
-    image/*) ext="${mime#image/}" ;;
-    *) rm -f "$tmp"; die "server returned $mime, not an image" ;;
+    *) rm -f "$tmp"; die "server returned $mime, which is not a supported image type" ;;
   esac
   dest="$dir/$id.$ext"
   mv "$tmp" "$dest"

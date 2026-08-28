@@ -68,8 +68,12 @@ theme, and is built to sit quietly on a laptop battery.
   current-background symlink pointing at what is on screen. A theme change
   simply gets a fresh photo.
 - The API key lives in your login keyring via `secret-tool`, never in a config
-  file, never on a command line. Self-signed servers are supported (CA file or
-  skip verification).
+  file, never on a command line. Authenticated requests never follow
+  redirects, so a redirecting server cannot be handed the key. Self-signed
+  servers are supported (CA file or skip verification); the panel warns when
+  a server is reached over plain http.
+- Downloaded photos and the photo index are kept user-only (mode 700 / 600),
+  and only JPEG, PNG, WebP, GIF and BMP downloads are accepted.
 
 ## Requirements
 

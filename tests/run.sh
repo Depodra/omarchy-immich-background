@@ -51,6 +51,13 @@ p1=$("$S/immich.sh" fetch "$U" "00000001-0000-4000-8000-000000000001" preview "$
 p2=$("$S/immich.sh" fetch "$U" "00000001-0000-4000-8000-000000000001" preview "$C");   check "fetch cached reuse" "$p2" "$p1"
 p4=$("$S/immich.sh" fetch "" "00000004-0000-4000-8000-000000000004" original "$C" "$U" SHARE123); check "fetch via share key" "$(basename "$p4")" "00000004-0000-4000-8000-000000000004.jpg"
 "$S/immich.sh" prune "$C" 1; check "prune keeps newest" "$(ls "$C" | wc -l)" "1"
+check "cache dir private" "$(stat -c %a "$C")" "700"
+check "downloaded photo private" "$(stat -c %a "$C"/*.jpg)" "600"
+MOCK_REDIRECT=1 python3 "$here/mock-immich/server.py" "$((port+2))" >"$XDG_STATE_HOME/server3.log" 2>&1 &
+server3=$!; sleep 1
+"$S/immich.sh" albums "http://127.0.0.1:$((port+2))" >/dev/null 2>&1 && check "redirect not followed" "followed" "refused" || check "redirect not followed" "refused" "refused"
+check "redirect target never requested" "$(grep -c 'albums-moved' "$XDG_STATE_HOME/server3.log")" "0"
+kill $server3
 "$S/secret.sh" clear
 "$S/immich.sh" albums "$U" >/dev/null 2>&1 && check "no key" "0" "3" || check "no key exit 3" "$?" "3"
 "$S/immich.sh" fetch "" "00000006-0000-4000-8000-000000000006" preview "$C" "$U" SHARE123 >/dev/null; check "share fetch needs no key" "$?" "0"

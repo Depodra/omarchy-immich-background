@@ -48,6 +48,9 @@ Panel {
 
   function tint(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
   function host(url) { return String(url || "").replace(/^https?:\/\//, "").replace(/\/+$/, "") }
+  // Plain http to anything but this machine sends the API key in the clear.
+  readonly property bool plainHttp: /^http:\/\//i.test(cfg.serverUrl)
+    && !/^http:\/\/(localhost|127\.[0-9.]+|\[::1\])(:|\/|$)/i.test(cfg.serverUrl)
 
   // Sections remember whether they were left open, in ui.json.
   UiState { id: ui }
@@ -141,6 +144,7 @@ Panel {
 
   component Caption: Text {
     width: parent ? parent.width : implicitWidth
+    textFormat: Text.PlainText
     wrapMode: Text.WordWrap
     color: root.dim
     font.family: root.fontFamily
@@ -357,11 +361,12 @@ Panel {
             maximumLineCount: 2
             elide: Text.ElideRight
             text: card.entry.caption || card.entry.id || ""
+            textFormat: Text.PlainText
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
           }
-          Caption { text: card.entry.name || ""; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
+          Caption { text: card.entry.name || ""; textFormat: Text.PlainText; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
         }
         Row {
           id: cardActions
@@ -696,6 +701,12 @@ Panel {
                   onClicked: { root.service.forgetKey(); root.editingConnection = false }
                 }
               }
+            }
+
+            Caption {
+              visible: !root.editingConnection && root.plainHttp
+              text: "Plain http: the API key and your photos travel unencrypted to this server. Use https unless it is on your own machine."
+              color: root.urgent
             }
 
             // ---- what the stored key can do

@@ -39,6 +39,9 @@ PEOPLE["p1"] = ("c0000000-0000-4000-8000-000000000001", "Alice")
 TAGS = {"t1": ("d0000000-0000-4000-8000-000000000001", "beach"), "t2": ("d0000000-0000-4000-8000-000000000002", "city")}
 DENY = set(p for p in os.environ.get("MOCK_DENY", "").split(",") if p)
 ANYKEY = os.environ.get("MOCK_ANYKEY", "") != ""
+# MOCK_REDIRECT=1: /api/albums answers 302 to /api/albums-moved, which serves
+# the list. The client must NOT follow it (it would forward the key).
+REDIRECT = os.environ.get("MOCK_REDIRECT", "") != ""
 META = json.load(open(os.environ["MOCK_META"])) if os.environ.get("MOCK_META") else {}
 COLORS = ["tomato", "steelblue", "seagreen", "goldenrod", "slateblue", "darkorange", "orchid"]
 
@@ -101,7 +104,9 @@ class H(BaseHTTPRequestHandler):
     if p == "/api/people" and self.denied("person.read"): return
     if p == "/api/tags" and self.denied("tag.read"): return
     if p == "/api/users/me": return self.send_json({"name": META.get("account", "Mock User"), "email": "mock@example.com"})
-    if p == "/api/albums": return self.send_json([{"id": i, "albumName": n, "assetCount": sum(1 for a in ASSETS if a[5] == k), "shared": k == "b"} for k, (i, n) in ALBUMS.items()])
+    if p == "/api/albums" and REDIRECT:
+      self.send_response(302); self.send_header("Location", "/api/albums-moved"); self.send_header("Content-Length", "0"); self.end_headers(); return
+    if p in ("/api/albums", "/api/albums-moved"): return self.send_json([{"id": i, "albumName": n, "assetCount": sum(1 for a in ASSETS if a[5] == k), "shared": k == "b"} for k, (i, n) in ALBUMS.items()])
     if p == "/api/people": return self.send_json({"total": 2, "hidden": 0, "people": [{"id": i, "name": n} for i, n in PEOPLE.values()]})
     if p == "/api/tags": return self.send_json([{"id": i, "value": n, "name": n} for i, n in TAGS.values()])
     self.send_json({"message": "nope"}, 404)

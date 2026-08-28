@@ -175,6 +175,7 @@ PanelWindow {
           required property string modelData
           required property int index
           text: modelData
+          textFormat: Text.PlainText
           color: index === 0 ? "white" : Qt.rgba(1, 1, 1, 0.75)
           font.family: Style.font.family
           font.pixelSize: index === 0 ? Style.font.body : Style.font.caption
