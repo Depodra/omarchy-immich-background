@@ -6,6 +6,7 @@ import qs.Commons
 import "Model.js" as Model
 import "Engine.js" as Engine
 import "Link.js" as Link
+import "Scheduler.js" as Scheduler
 
 // The background engine. It owns the wallpaper layer on every screen
 // (standing in for Omarchy's own `omarchy.background` service and honouring
@@ -21,9 +22,11 @@ import "Link.js" as Link
 // Everything with a side effect lives here; everything with a decision
 // lives there.
 //
-// The only periodic work is the rotation Timer, a once-a-minute clock check
-// that notices a resume from sleep, and a metered-network poll while
-// rotating. Battery state comes from UPower events.
+// When the next change is due is Scheduler.js's decision; the rotation
+// Timer, the visibility probe and the wake detectors only send it events.
+// The only periodic work is that Timer, a once-a-minute clock check that
+// notices a resume from sleep, and a metered-network poll while rotating.
+// Battery state comes from UPower events.
 Item {
   id: root
 
@@ -193,7 +196,7 @@ Item {
   readonly property int tickMs: gate.intervalMs
   readonly property bool active: ready && !paused && poolSize > 0
   readonly property string statusText: Link.statusText(link, settings, { onBattery: onBattery }, { metered: metered }, paused, poolState,
-    { now: Date.now(), nextChangeAt: nextChangeAt })
+    { now: clockNow, nextChangeAt: nextChangeAt })
   readonly property bool downloadGate: gate.download
   readonly property bool cacheOnly: gate.cacheOnly
   onDownloadGateChanged: syncGates()
@@ -440,25 +443,46 @@ Item {
 
   // ------------------------------------------------------------ rotation
 
+  // When the next change happens is Scheduler.js's decision; the timers
+  // below only deliver events to schedule(), which arms the one timer
+  // from the state it returns and acts on "change" or "check".
+  property var sched: Scheduler.initial()
+  onRotatingChanged: schedule({ type: "reschedule" })
+  onTickMsChanged: schedule({ type: "reschedule" })
+
+  // Built per call, not bound: a change handler such as onRotatingChanged
+  // runs before sibling bindings have caught up, so a bound context would
+  // still hold the old gate.
+  function schedCtx() {
+    var g = gate
+    return {
+      rotate: g.rotate,
+      showable: g.ready && poolSize > 0,
+      intervalMs: g.intervalMs,
+      skipWhenHidden: settings.skipWhenHidden,
+      changeOnWake: settings.changeOnWake,
+      locked: lockService ? lockService.locked === true : false
+    }
+  }
+
+  function schedule(event) {
+    event.now = Date.now()
+    var r = Scheduler.step(sched, event, schedCtx())
+    sched = r.state
+    nextChangeAt = sched.nextChangeAt
+    var dueAt = Scheduler.due(sched)
+    if (dueAt > 0) { rotateTimer.interval = Math.max(1000, dueAt - event.now); rotateTimer.restart() }
+    else rotateTimer.stop()
+    if (r.action === "change") changeNow()
+    else if (r.action === "check") visibilityProc.running = true
+  }
+
   Timer {
     id: rotateTimer
-    interval: Math.max(60000, root.tickMs)
-    repeat: true
-    running: root.gate.rotate
-    onTriggered: root.rotateTick()
-    onRunningChanged: root.nextChangeAt = running ? Date.now() + interval : 0
-    onIntervalChanged: if (running) { restart(); root.nextChangeAt = Date.now() + interval }
+    onTriggered: root.schedule({ type: "tick" })
   }
 
-  // A scheduled change first asks whether anyone would see it.
-  function rotateTick() {
-    if (settings.skipWhenHidden && !visibilityProc.running) {
-      visibilityProc.running = true
-      return
-    }
-    showNext(false)
-  }
-
+  // Answers the scheduler's "check": is anyone looking at the desktop?
   Process {
     id: visibilityProc
     command: ["bash", "-c",
@@ -467,23 +491,13 @@ Item {
       'else echo visible; fi']
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: {
-        if (String(text || "").trim() === "hidden") deferTimer.restart()
-        else root.showNext(false)
-      }
+      onStreamFinished: root.schedule({ type: "hiddenChecked", hidden: String(text || "").trim() === "hidden" })
     }
   }
 
-  // Screen off or a fullscreen window: try again in a minute rather than
-  // downloading a photo nobody sees.
-  Timer {
-    id: deferTimer
-    interval: 60000
-    onTriggered: root.rotateTick()
-  }
-
-  // Once a minute, compare the clock with the last tick: a jump means the
-  // machine slept. Also fires the change-on-wake behaviour after an unlock.
+  // Once a minute: a jump in the clock means the machine slept. The same
+  // tick refreshes the countdown in statusText.
+  property double clockNow: Date.now()
   property double lastClockTick: Date.now()
   Timer {
     interval: 60000
@@ -493,9 +507,12 @@ Item {
       var now = Date.now()
       var woke = now - root.lastClockTick > 180000
       root.lastClockTick = now
-      if (woke) root.onWake()
+      root.clockNow = now
+      if (woke) root.schedule({ type: "wake", source: "clock" })
     }
   }
+
+  function refreshClock() { clockNow = Date.now() }
 
   readonly property var lockService: shell && typeof shell.serviceFor === "function" ? shell.serviceFor("omarchy.lock") : null
   property bool wasLocked: false
@@ -504,20 +521,20 @@ Item {
     ignoreUnknownSignals: true
     function onLockedChanged() {
       var locked = root.lockService.locked === true
-      if (root.wasLocked && !locked) root.onWake()
+      if (root.wasLocked && !locked) root.schedule({ type: "wake", source: "unlock" })
       root.wasLocked = locked
     }
   }
 
-  function onWake() {
-    if (!settings.changeOnWake || !ready || poolSize === 0) return
-    showNext(true)
+  // The user (panel, IPC, desktop double-click, theme change) asked for
+  // the next photo now.
+  function showNext() {
+    schedule({ type: "manual" })
   }
 
-  function showNext(force) {
+  function changeNow() {
     if (!ready || poolSize === 0) { ensureReady(); return }
-    dispatch({ type: "showNext", force: force === true })
-    if (rotateTimer.running) { rotateTimer.restart(); nextChangeAt = Date.now() + rotateTimer.interval }
+    dispatch({ type: "showNext" })
   }
 
   // ------------------------------------------------------------ downloads
@@ -641,7 +658,7 @@ Item {
 
   function excludeCurrent() {
     dispatch({ type: "exclude", ids: currentIds() })
-    if (rotateTimer.running) { rotateTimer.restart(); nextChangeAt = Date.now() + rotateTimer.interval }
+    schedule({ type: "reschedule" })
   }
 
   function clearExcluded() {

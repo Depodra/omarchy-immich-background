@@ -35,7 +35,6 @@ Panel {
   readonly property color barIconColor: active ? barForeground : Qt.darker(barForeground, 1.55)
 
   property bool editingConnection: false
-  property int tickCount: 0
 
   function save(patch) {
     if (service) service.saveSettings(patch)
@@ -119,12 +118,12 @@ Panel {
     }
   }
 
-  // Keeps the "next in N min" line honest while the panel is open.
+  // Keeps the "next in N min" countdown honest while the panel is open.
   Timer {
     interval: 30000
     repeat: true
-    running: root.opened
-    onTriggered: root.tickCount++
+    running: root.opened && root.service !== null
+    onTriggered: root.service.refreshClock()
   }
 
   component SectionHeader: PanelSectionHeader {
@@ -308,11 +307,7 @@ Panel {
           PanelHero {
             width: parent.width
             title: "Immich background"
-            meta: {
-              root.tickCount
-              if (root.serviceMissing) return "Service not loaded — enable the plugin"
-              return root.service.statusText
-            }
+            meta: root.serviceMissing ? "Service not loaded — enable the plugin" : root.service.statusText
             detail: root.service && root.link.phase === "online"
               ? ("Immich " + root.service.serverVersion + (root.service.accountName ? " · " + root.service.accountName : ""))
               : ""
@@ -417,7 +412,7 @@ Panel {
           Section {
             key: "server"
             title: "Server"
-            summary: { root.tickCount; return root.serverSummary() }
+            summary: root.serverSummary()
             forced: root.editingConnection || !root.hasServer || root.link.detail !== ""
 
             Row {

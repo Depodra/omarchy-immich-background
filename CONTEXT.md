@@ -16,5 +16,6 @@ Names the plugin's concepts so code, tests and reviews use the same words.
 - **Lane** — one of the two serialised script queues in `ImmichClient`: *query* (check, permissions, lists, key storage; coalesced per verb) and *transfer* (pool, fetch, prune; never dropped).
 - **ImmichClient** — the only module that runs `immich.sh`/`secret.sh`; decodes exit codes into `{ ok, reason }`.
 - **Link** — the server link as one value (`Link.js`): `{ phase, since, failures, detail }` with phase `unconfigured | no-key | checking | online | unreachable`. Service moves it through `keyFound/keyLost/checking/ok/failed`; `gates(link, …)` derives rotate/download/cacheOnly and the status line from it.
+- **Scheduler** — the pure reducer (`Scheduler.js`) that decides when the next change happens: `step(state, event, ctx) -> { state, action }` over `{ nextChangeAt, deferredUntil, wokeAt }`. Service's timers only send it `tick`, `hiddenChecked`, `wake`, `manual`, `reschedule`; it answers `change`, `check` or `idle`.
 - **Engine** — the pure reducer (`Engine.js`) that turns events (pool loaded, tick, fetched, …) into commands (fetch, display, persist, prune, removeFile). Service executes the commands.
 - **Takeover** — disabling Omarchy's own `omarchy.background` renderer while this plugin draws the desktop; *hand back* reverses it.
