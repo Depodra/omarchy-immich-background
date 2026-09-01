@@ -214,13 +214,14 @@ function prefetch(ctx) {
   pump(ctx)
 }
 
-function showNext(ctx) {
+// A fresh photo for each of `targets`, none of them in `avoid` or on another
+// of these targets: from the ready queue, else the cache when offline, else
+// a download.
+function showOn(ctx, targets, avoid) {
   var s = ctx.s
-  if (poolSize(s) === 0) return
   var shownNow = []
-  var avoid = currentIds(s)
-  for (var t = 0; t < s.targets.length; t++) {
-    var target = s.targets[t]
+  for (var t = 0; t < targets.length; t++) {
+    var target = targets[t]
     var entry = popReady(ctx, avoid.concat(shownNow))
     if (entry) {
       displayPhoto(ctx, target, entry.path, entry.id)
@@ -238,6 +239,25 @@ function showNext(ctx) {
   }
   pump(ctx)
   prefetch(ctx)
+}
+
+function showNext(ctx) {
+  var s = ctx.s
+  if (poolSize(s) === 0) return
+  showOn(ctx, s.targets, currentIds(s))
+}
+
+// A restart restores one photo on every screen ("*"). With a photo per
+// screen wanted, the first screen keeps it and every other screen gets its
+// own as soon as the pool is known, instead of waiting for the next change.
+function spreadRestored(ctx) {
+  var s = ctx.s
+  var star = s.assignments["*"]
+  if (!star || !star.id || poolSize(s) === 0 || s.targets.length < 2) return
+  var next = {}
+  next[s.targets[0]] = star
+  s.assignments = next
+  showOn(ctx, s.targets.slice(1), [star.id])
 }
 
 // First photo after startup or a pool rebuild, when nothing is on screen.
@@ -259,6 +279,7 @@ var HANDLERS = {
   poolLoaded: function(ctx, e) {
     ctx.s.pool = e.pool && Model.isArray(e.pool.assets) ? e.pool : null
     ensureShowing(ctx)
+    spreadRestored(ctx)
   },
 
   settingsChanged: function(ctx, e) {
@@ -280,6 +301,7 @@ var HANDLERS = {
     // Staleness is Service's call: it re-sends poolLoaded once the pool is
     // known good, so nothing is picked from an old pool here.
     if (!first && next.perMonitor !== prev.perMonitor && poolSize(s) > 0) showNext(ctx)
+    else spreadRestored(ctx)
   },
 
   screensChanged: function(ctx, e) {
@@ -379,5 +401,6 @@ var HANDLERS = {
     ctx.s.assignments = { "*": { path: e.path, id: e.id } }
     remember(ctx, e.id)
     emit(ctx, { type: "display", target: "*", path: e.path, id: e.id, mode: "restore", primary: true })
+    spreadRestored(ctx)
   }
 }

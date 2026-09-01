@@ -127,14 +127,31 @@ function statusText(link, settings, power, network, paused, pool, clock) {
   return pool.size + " photos"
 }
 
-// The Server section's collapsed summary: host, then the most useful
-// thing about the link. perms is the permission map or null.
-function serverSummary(link, settings, perms) {
-  if (settings.serverUrl === "") return "not configured"
+// The Server tile's value tokens: host, then the most useful thing about
+// the link. perms is the permission map or null. serverSummary() is the
+// same joined into one line.
+function serverSummaryParts(link, settings, perms) {
+  if (settings.serverUrl === "") return ["not configured"]
   var host = settings.serverUrl.replace(/^https?:\/\//, "")
-  if (link.detail !== "") return host + " · " + link.detail
-  if (!hasKey(link)) return host + " · no API key"
-  if (link.phase !== "online") return host
+  if (link.detail !== "") return [host, link.detail]
+  if (!hasKey(link)) return [host, "no API key"]
+  if (link.phase === "unreachable") return link.since !== "" ? [host, "unreachable since " + link.since] : [host]
+  if (link.phase !== "online") return [host]
+  var parts = [host, "connected"]
   var p = Model.permissionSummary(perms)
-  return host + " · connected" + (p !== "" && p !== "all permissions granted" ? " · " + p : "")
+  if (p !== "" && p !== "all permissions granted") parts.push(p)
+  return parts
+}
+
+function serverSummary(link, settings, perms) {
+  return serverSummaryParts(link, settings, perms).join(" · ")
+}
+
+// Whether the Server group needs the user's attention: no usable link and
+// nothing to fall back on. A shared-only configuration only cares about an
+// explicit error, since it never needs the server.
+function serverAttention(link, settings) {
+  if (link.detail !== "") return true
+  if (sharedOnly(settings)) return false
+  return settings.serverUrl === "" || link.phase === "unreachable" || link.phase === "no-key"
 }

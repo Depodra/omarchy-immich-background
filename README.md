@@ -36,11 +36,12 @@ theme, and is built to sit quietly on a laptop battery.
 - **Notify on change** with where and when the photo was taken, off by default.
 - **Photo details on the background** — where and when it was taken, the
   file name and the album, in a corner of the desktop; off by default.
-- **Now showing** in the panel: thumbnail, caption, *Open in Immich*, *Copy
-  link* and *Never show again* — one card per screen when each has its own
-  photo.
-- A panel that folds: every section collapses to a one-line summary and
-  remembers how you left it.
+- **Now showing** in the panel: the photo with where and when it was taken
+  on it, the file name, *Open in Immich*, *Copy link* and *Never show
+  again* — one card per screen when each has its own photo.
+- A panel that reads at a glance: the settings sit on a shelf of six tiles
+  whose values are shown as tokens; a tile that needs attention is flagged;
+  opening one takes the shelf's place and remembers where you were.
 
 **Laptop-friendly**
 - Almost nothing polls. One timer fires per interval; the next photos are
@@ -130,9 +131,13 @@ Enabling the plugin switches Omarchy's own background renderer
 would fight over it. The panel's last button hands it back and disables this
 plugin again; your settings are kept.
 
-Then click the picture icon in the bar:
+Then click the picture icon in the bar. What is on screen sits at the top
+with the status line and the pause/next buttons; anything that needs you
+(a connection error, Omarchy's own renderer still on) takes the slot under
+it; the settings sit on a shelf of six tiles below:
 
-1. **Server** → *Edit…* — your Immich URL and an API key (permissions below).
+1. **Server** — your Immich URL and an API key (permissions below), with
+   the permissions listed as a checklist to tick in Immich's key dialog.
    *Check permissions* lists what the stored key can do, feature by feature;
    it also runs on its own after every successful connection. Shared links
    alone need neither.
@@ -143,9 +148,10 @@ Then click the picture icon in the bar:
    overlay (where and when it was taken, file name, album — in a corner of
    the desktop), image size.
 
-Each section collapses to a one-line summary; click its header to open it.
-Sections stay open when they need attention (nothing configured, a
-connection error) and otherwise remember how you left them.
+Each tile shows the group's values as tokens; a tile that needs attention
+is flagged. Opening a tile takes the shelf's place — the breadcrumb at the
+top leads back — and the panel remembers which group you left open. On a
+first run it opens straight in **Server**.
 
 The first photo appears as soon as a source is chosen.
 
@@ -206,7 +212,7 @@ permissions cannot do more than read the albums it can see.
 
 ```
 Panel.qml        bar icon + settings popout           writes  ~/.local/state/immich-background/settings.json
-UiState.qml      which panel sections are open        writes  ~/.local/state/immich-background/ui.json
+UiState.qml      which settings group is open         writes  ~/.local/state/immich-background/ui.json
 Service.qml      background layer on every screen,    reads   settings.json (watched), pool.json, state.json
                  timers, backoff, IPC; feeds Engine.js, Link.js and Scheduler.js and acts on what they return
 Engine.js        the photo pipeline as a pure reducer: step(state, event) -> { state, commands }
@@ -239,7 +245,7 @@ CONTEXT.md       the vocabulary (pool, target, fetch job, gates, lane, …)
   ahead* (or one per screen, whichever is more). The newest 30 files (or
   more, if you download further ahead) are kept.
 - `state.json` remembers the last 50 photos shown and the *never show again*
-  list across restarts; `ui.json` remembers which panel sections are open.
+  list across restarts; `ui.json` remembers which settings group is open.
 - `preview` downloads Immich's ~1440 px rendition; `fullsize` the
   server-rendered full-resolution image (falls back to the original);
   `original` the file as uploaded.

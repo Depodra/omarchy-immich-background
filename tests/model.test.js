@@ -46,6 +46,26 @@ test("overlayLines: place · date, file name, album; nothing for missing assets"
   assert.ok(m.displaySummary(m.normalize({ captionOverlay: "top-left" })).endsWith("caption"))
 })
 
+test("summary parts: one token per value, a fallback token when nothing is set, joined for the one-line form", () => {
+  const empty = m.normalize({})
+  assert.deepEqual(m.sourceSummaryParts(empty, []), ["nothing selected"])
+  assert.equal(m.sourceSummary(empty, []), "nothing selected")
+  const noFilters = m.normalize({ landscapeOnly: false })
+  assert.deepEqual(m.filterSummaryParts(noFilters), ["none"])
+  assert.equal(m.filterSummary(noFilters), "none")
+  const albums = [{ id: "a0000000-0000-4000-8000-00000000000a", name: "Holidays" }, { id: "b0000000-0000-4000-8000-00000000000b", name: "Wallpapers" }]
+  const s = m.normalize({ albumIds: albums.map(a => a.id), includeFavorites: true, personIds: ["c0000000-0000-4000-8000-00000000000c"], landscapeOnly: true,
+    intervalMinutes: 30, order: "random", onBattery: "slow", fillMode: "crop", transition: "zoom", perMonitor: true, captionOverlay: "bottom-right", quality: "fullsize", prefetchCount: 2 })
+  assert.deepEqual(m.sourceSummaryParts(s, albums), ["Holidays, Wallpapers", "favourites"])
+  assert.deepEqual(m.filterSummaryParts(s), ["1 person", "landscape"])
+  assert.deepEqual(m.rotationSummaryParts(s), ["every 30 minutes", "shuffle", "slower on battery"])
+  assert.deepEqual(m.displaySummaryParts(s), ["crop", "zoom and fade", "per screen", "caption"])
+  assert.deepEqual(m.downloadSummaryParts(s), ["full size", "2 ahead"])
+  assert.equal(m.rotationSummary(s), "every 30 minutes · shuffle · slower on battery")
+  assert.equal(m.displaySummary(s), "crop · zoom and fade · per screen · caption")
+  assert.equal(m.downloadSummary(s), "full size · 2 ahead")
+})
+
 test("needsServer: shared links alone need no key, anything else does", () => {
   assert.equal(m.needsServer(m.normalize({ sharedLinks: ["https://p/share/k"] })), false)
   assert.equal(m.needsServer(m.normalize({ serverUrl: "https://x", sharedLinks: ["https://p/share/k"] })), false)

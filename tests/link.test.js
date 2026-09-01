@@ -101,11 +101,29 @@ test("serverSummary: host plus the most useful thing about the link", () => {
     [at("no-key"), s, null, "photos.example.com · no API key"],
     [at("unconfigured"), s, null, "photos.example.com · no API key"],
     [at("checking"), s, null, "photos.example.com"],
-    [at("unreachable", { since: "10:05", failures: 1 }), s, null, "photos.example.com"],
+    [at("unreachable", { since: "10:05", failures: 1 }), s, null, "photos.example.com · unreachable since 10:05"],
+    [at("unreachable", { failures: 1 }), s, null, "photos.example.com"],
     [at("online"), s, null, "photos.example.com · connected"],
     [at("online"), s, { "album.read": true, "asset.read": true }, "photos.example.com · connected"],
     [at("online"), s, { "album.read": true, "person.read": false }, "photos.example.com · connected · 1 optional permission missing"],
     [at("online"), s, { "asset.read": false }, "photos.example.com · connected · missing asset.read"]
   ]
-  for (const [link, settings, perms, want] of rows) assert.equal(Link.serverSummary(link, settings, perms), want)
+  for (const [link, settings, perms, want] of rows) {
+    assert.equal(Link.serverSummary(link, settings, perms), want)
+    assert.equal(Link.serverSummaryParts(link, settings, perms).join(" · "), want, "the tile's tokens are the summary")
+  }
+})
+
+test("serverAttention: flags the Server tile whenever the link is unusable, unless shared links carry the rotation", () => {
+  const s = Model.normalize({ serverUrl: "https://photos.example.com" })
+  const shared = Model.normalize({ sharedLinks: ["https://p/share/k"] })
+  assert.equal(Link.serverAttention(at("online"), Model.normalize({})), true, "no server at all")
+  assert.equal(Link.serverAttention(at("online"), s), false)
+  assert.equal(Link.serverAttention(at("checking"), s), false)
+  assert.equal(Link.serverAttention(at("unconfigured"), s), false, "the key has not been looked up yet")
+  assert.equal(Link.serverAttention(at("no-key"), s), true)
+  assert.equal(Link.serverAttention(at("unreachable", { since: "10:05" }), s), true)
+  assert.equal(Link.serverAttention(at("online", { detail: "Enter an API key" }), s), true)
+  assert.equal(Link.serverAttention(at("no-key"), shared), false, "shared-only never needs the server")
+  assert.equal(Link.serverAttention(at("no-key", { detail: "Could not reach" }), shared), true, "but an explicit error still shows")
 })

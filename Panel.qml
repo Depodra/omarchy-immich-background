@@ -9,11 +9,15 @@ import "Link.js" as Link
 // Bar icon plus the settings popout. All state lives in the service; this
 // panel only draws it and writes changes back through service.saveSettings.
 //
-// Visual grammar, shared with the shell's own panels: a hero with the
-// status line and a pause control, notices for anything that needs
-// attention, then sections introduced by a rule and a small-caps title.
-// Rows are glyph · title/detail · trailing icon actions; secondary actions
-// sit as quiet text buttons under the rows they act on.
+// Layout — stage and shelf. The photos on screen are the hero, with the
+// status line and the pause/next transport on the same row. Anything that
+// needs attention takes one slot right under it. The settings groups sit on
+// a two-column shelf of tiles whose summaries are the groups' values, so the
+// whole configuration reads at a glance; opening a group replaces the shelf
+// (a breadcrumb leads back) rather than growing under it, so the panel never
+// outgrows its cap. Inside a group the shell's own grammar holds: rows are
+// glyph · title/detail · trailing icon actions, secondary actions sit as
+// quiet text buttons under the rows they act on.
 Panel {
   id: root
   moduleName: Model.PLUGIN_ID
@@ -26,9 +30,14 @@ Panel {
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
   readonly property color background: bar ? bar.background : Color.background
-  // Same fade the shell's PanelHero and PanelSectionHeader use, so captions
-  // and titles sit at one level.
-  readonly property color dim: Qt.darker(foreground, 1.45)
+  // Muted text: the foreground pulled toward the background. The shell's
+  // panels use Qt.darker(foreground, 1.45), which divides HSV value and so
+  // dims a light foreground on a dark theme but *darkens* a dark foreground
+  // on a light one (Catppuccin Latte, Flexoki Light…), where muted text
+  // comes out bolder than the body. Mixing toward the background by the
+  // matching fraction paints the same colour on dark themes and stays muted
+  // on light ones.
+  readonly property color dim: fade(foreground, 0.38)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property var cfg: service ? service.settings : Model.normalize({})
   readonly property bool ready: service ? service.ready : false
@@ -38,21 +47,35 @@ Panel {
 
   // Bar icon dims while nothing is configured or rotation is paused.
   readonly property bool active: service ? service.active : false
-  readonly property color barIconColor: active ? barForeground : Qt.darker(barForeground, 1.55)
+  readonly property color barIconColor: active ? barForeground : fade(barForeground, 0.44)
 
   property bool editingConnection: false
+
+  // The settings groups, in shelf order, and the one whose controls replace
+  // the shelf: a group the panel opened because it needs attention (never
+  // written to ui.json), else the one the user left open.
+  readonly property var groupKeys: ["server", "sources", "filters", "rotation", "display", "downloads"]
+  readonly property var groupTitles: ({ server: "Server", sources: "Photos to draw from", filters: "Filters",
+    rotation: "Rotation", display: "Display", downloads: "Downloads" })
+  property string forcedGroup: ""
+  readonly property string openGroup: forcedGroup !== "" ? forcedGroup
+    : groupKeys.indexOf(ui.openSection) !== -1 ? ui.openSection : ""
 
   function save(patch) {
     if (service) service.saveSettings(patch)
   }
 
   function tint(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+  function fade(c, f) {
+    var b = root.background
+    return Qt.rgba(c.r + (b.r - c.r) * f, c.g + (b.g - c.g) * f, c.b + (b.b - c.b) * f, c.a)
+  }
   function host(url) { return String(url || "").replace(/^https?:\/\//, "").replace(/\/+$/, "") }
   // Plain http to anything but this machine sends the API key in the clear.
   readonly property bool plainHttp: /^http:\/\//i.test(cfg.serverUrl)
     && !/^http:\/\/(localhost|127\.[0-9.]+|\[::1\])(:|\/|$)/i.test(cfg.serverUrl)
 
-  // Sections remember whether they were left open, in ui.json.
+  // The open group is remembered in ui.json.
   UiState { id: ui; service: root.service }
 
   function openFromHotkey() { open() }
@@ -63,7 +86,11 @@ Panel {
       service.refreshKeyState()
       if (hasServer && !service.albumsLoaded) service.loadAlbums()
     }
-    editingConnection = !ready && cfg.sharedLinks.length === 0
+    // Nothing usable yet: land in the group that needs filling in.
+    var needs = (cfg.serverUrl === "" || link.phase === "no-key") && cfg.sharedLinks.length === 0 ? "server"
+      : !Model.hasSource(cfg) ? "sources" : ""
+    forcedGroup = needs
+    editingConnection = needs === "server"
     urlField.text = cfg.serverUrl
     keyField.text = ""
   }
@@ -71,9 +98,21 @@ Panel {
   function close() {
     controller.hide()
     editingConnection = false
+    forcedGroup = ""
   }
 
   function toggle() { opened ? close() : open() }
+
+  function showGroup(key) { forcedGroup = ""; ui.setOpen(key) }
+  function showShelf() { forcedGroup = ""; editingConnection = false; ui.setOpen("") }
+
+  function editConnection() {
+    urlField.text = cfg.serverUrl
+    keyField.text = ""
+    if (openGroup !== "server") forcedGroup = "server"
+    editingConnection = true
+    Qt.callLater(function() { urlField.forceActiveFocus() })
+  }
 
   function connectNow() {
     if (!service) return
@@ -103,7 +142,8 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: ""
+    text: "\uf03e"
+    foreground: root.barIconColor
     tooltipText: root.service ? root.service.statusText : "Immich background"
     slotSize: Style.bar.statusSlot
     onPressed: function(b) {
@@ -128,6 +168,7 @@ Panel {
     foreground: root.foreground
     fontFamily: root.fontFamily
     font.letterSpacing: 1.1
+    color: root.dim
   }
 
   component Setting: Toggle {
@@ -171,7 +212,7 @@ Panel {
     fontFamily: root.fontFamily
   }
 
-  // Centred strip of quiet actions under a section's rows.
+  // Centred strip of quiet actions under a group's rows.
   component Footer: Item {
     default property alias content: strip.data
     width: parent ? parent.width : implicitWidth
@@ -183,40 +224,54 @@ Panel {
     }
   }
 
-  // Something that needs attention, tinted urgent or accent. Optional
-  // actions flow under the message.
+  // The attention slot: something that needs the user, tinted urgent or
+  // accent, with a leading glyph. Optional actions flow under the message.
   component Notice: BorderSurface {
     id: notice
     property string text: ""
+    property string glyph: ""
     property bool urgentTone: true
     default property alias actions: noticeActions.data
     readonly property color tone: urgentTone ? root.urgent : Color.accent
     width: parent ? parent.width : implicitWidth
-    implicitHeight: noticeBody.implicitHeight + Style.space(20)
+    implicitHeight: noticeRow.implicitHeight + Style.space(20)
     color: root.tint(tone, 0.10)
     borderSpec: Border.flat(root.tint(tone, 0.35), 1)
     radius: Style.cornerRadius
 
-    Column {
-      id: noticeBody
+    Row {
+      id: noticeRow
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
       anchors.margins: Style.space(10)
-      spacing: Style.space(8)
+      spacing: Style.space(10)
       Text {
-        width: parent.width
-        wrapMode: Text.WordWrap
-        text: notice.text
-        textFormat: Text.PlainText
+        id: noticeGlyph
+        visible: notice.glyph !== ""
+        text: notice.glyph
+        topPadding: 1
         color: notice.urgentTone ? root.urgent : root.foreground
         font.family: root.fontFamily
-        font.pixelSize: Style.font.bodySmall
+        font.pixelSize: Style.font.icon
       }
-      Flow {
-        id: noticeActions
-        width: parent.width
+      Column {
+        width: parent.width - (noticeGlyph.visible ? noticeGlyph.width + parent.spacing : 0)
         spacing: Style.space(8)
+        Text {
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: notice.text
+          textFormat: Text.PlainText
+          color: notice.urgentTone ? root.urgent : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+        Flow {
+          id: noticeActions
+          width: parent.width
+          spacing: Style.space(8)
+        }
       }
     }
   }
@@ -297,177 +352,280 @@ Panel {
     }
   }
 
-  // One photo on screen: thumbnail with the screen badge, caption, and the
-  // icon actions for that photo. Side-by-side when it is the only card,
-  // stacked (thumbnail on top) when there is one per screen.
+  // One photo on screen. The thumbnail carries the screen badge and the
+  // place · date caption on a scrim — the same treatment the desktop overlay
+  // uses, and photo-relative on purpose: white on black reads on any photo
+  // whatever the theme. The file name and the icon actions sit under it.
   component ShowingCard: Column {
     id: card
     property var entry: ({})
-    property bool stacked: false
+    readonly property string place: entry.asset ? Model.placeOf(entry.asset) : ""
+    readonly property string taken: entry.asset && root.service ? Model.formatTaken(entry.asset, root.service.formatDate) : ""
     spacing: Style.space(6)
 
-    Grid {
-      width: parent.width
-      columns: card.stacked ? 1 : 2
-      spacing: Style.space(10)
+    Rectangle {
+      id: thumb
+      width: card.width
+      height: Math.round(card.width * 9 / 16)
+      color: root.tint(root.foreground, 0.06)
+      border.width: Style.normalBorderWidth
+      border.color: Style.normalBorderColor
+      radius: Style.cornerRadius
+      clip: true
+
+      Image {
+        anchors.fill: parent
+        anchors.margins: 1
+        source: card.entry.path ? Util.fileUrl(card.entry.path) : ""
+        sourceSize: Qt.size(1024, 576)
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        cache: false
+      }
 
       Rectangle {
-        width: card.stacked ? card.width : Style.space(132)
-        height: card.stacked ? Math.round(card.width * 0.5625) : Style.space(74)
-        color: root.tint(root.foreground, 0.06)
-        border.width: Style.normalBorderWidth
-        border.color: Style.normalBorderColor
+        visible: card.entry.screen !== ""
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.margins: Style.space(6)
+        width: screenLabel.implicitWidth + Style.space(10)
+        height: screenLabel.implicitHeight + Style.space(4)
         radius: Style.cornerRadius
-        clip: true
-        Image {
-          anchors.fill: parent
-          anchors.margins: 1
-          source: card.entry.path ? Util.fileUrl(card.entry.path) : ""
-          sourceSize: Qt.size(480, 270)
-          fillMode: Image.PreserveAspectCrop
-          asynchronous: true
-          cache: false
-        }
-        Rectangle {
-          visible: card.entry.screen !== ""
-          anchors.left: parent.left
-          anchors.top: parent.top
-          anchors.margins: Style.space(6)
-          width: screenLabel.implicitWidth + Style.space(10)
-          height: screenLabel.implicitHeight + Style.space(4)
-          radius: Style.cornerRadius
-          color: Qt.rgba(0, 0, 0, 0.55)
-          Text {
-            id: screenLabel
-            anchors.centerIn: parent
-            text: card.entry.screen || ""
-            textFormat: Text.PlainText
-            color: "white"
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-          }
+        color: Qt.rgba(0, 0, 0, 0.55)
+        Text {
+          id: screenLabel
+          anchors.centerIn: parent
+          text: card.entry.screen || ""
+          textFormat: Text.PlainText
+          color: "white"
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
         }
       }
 
+      Rectangle {
+        visible: captionLines.visible
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 1
+        height: Style.space(56)
+        gradient: Gradient {
+          GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0) }
+          GradientStop { position: 0.62; color: Qt.rgba(0, 0, 0, 0.52) }
+          GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.80) }
+        }
+      }
+
+      Column {
+        id: captionLines
+        visible: card.place !== "" || card.taken !== ""
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: Style.space(8)
+        anchors.rightMargin: Style.space(8)
+        anchors.bottomMargin: Style.space(7)
+        spacing: Style.space(2)
+        Text {
+          visible: card.place !== ""
+          width: parent.width
+          text: card.place
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          color: "white"
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+        }
+        Text {
+          visible: card.taken !== ""
+          width: parent.width
+          text: card.taken
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          color: Qt.rgba(1, 1, 1, 0.75)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+      }
+    }
+
+    Row {
+      width: card.width
+      spacing: Style.space(6)
+      Caption {
+        width: parent.width - cardActions.width - parent.spacing
+        anchors.verticalCenter: parent.verticalCenter
+        text: card.entry.name || card.entry.caption || card.entry.id || ""
+        elide: Text.ElideMiddle
+        wrapMode: Text.NoWrap
+      }
       Row {
-        width: card.stacked ? card.width : card.width - Style.space(142)
-        spacing: Style.space(6)
-        Column {
-          width: parent.width - cardActions.width - parent.spacing
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(2)
-          Text {
-            width: parent.width
-            wrapMode: Text.WordWrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
-            text: card.entry.caption || card.entry.id || ""
-            textFormat: Text.PlainText
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-          }
-          Caption { text: card.entry.name || ""; textFormat: Text.PlainText; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
-        }
-        Row {
-          id: cardActions
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(2)
-          IconAction { iconText: "\u{f03cc}"; tooltipText: "Open in Immich (o)"; enabled: card.entry.url !== ""; onClicked: root.service.openPhoto(card.entry.id) }
-          IconAction { iconText: "\u{f018f}"; tooltipText: "Copy link"; enabled: card.entry.url !== ""; onClicked: root.service.copyPhotoLink(card.entry.id) }
-          IconAction { iconText: "\u{f06d1}"; tooltipText: "Never show this photo again"; hoverColor: root.urgent; onClicked: root.service.excludePhoto(card.entry.id) }
-        }
+        id: cardActions
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(2)
+        IconAction { iconText: "\u{f03cc}"; tooltipText: "Open in Immich (o)"; enabled: card.entry.url !== ""; onClicked: root.service.openPhoto(card.entry.id) }
+        IconAction { iconText: "\u{f018f}"; tooltipText: "Copy link"; enabled: card.entry.url !== ""; onClicked: root.service.copyPhotoLink(card.entry.id) }
+        IconAction { iconText: "\u{f06d1}"; tooltipText: "Never show this photo again"; hoverColor: root.urgent; onClicked: root.service.excludePhoto(card.entry.id) }
       }
     }
   }
 
-  // A collapsible group of settings under a rule and a small-caps title.
-  // While collapsed the header carries a one-line summary; the chevron sits
-  // at the trailing edge. `forced` keeps a section open when it needs
-  // attention (nothing configured, connection error) regardless of what
-  // the user last chose.
-  component Section: Column {
-    id: sec
-    property string key: ""
+  // A settings group on the shelf: small-caps title, its values as tokens,
+  // a chevron. Flagged — urgent tint and an alert glyph — while it needs
+  // attention, so the shelf itself says what is wrong.
+  component Tile: BorderSurface {
+    id: tile
     property string title: ""
-    property string summary: ""
-    property bool forced: false
-    readonly property bool expanded: forced || ui.isOpen(key)
-    default property alias content: body.data
+    property var chips: []
+    property bool attention: false
+    signal clicked()
 
-    width: parent ? parent.width : implicitWidth
-    spacing: 0
+    readonly property bool hot: tileMouse.containsMouse
+    color: hot ? Style.hoverFillFor(root.foreground, Color.accent)
+      : attention ? root.tint(root.urgent, 0.10) : Style.normalFillFor(root.foreground, Color.accent)
+    borderSpec: attention && !hot ? Border.flat(root.tint(root.urgent, 0.35), 1)
+      : Border.controlSpec(hot ? "hover-cursor" : "normal", root.foreground, Color.accent)
+    radius: Style.cornerRadius
+    implicitHeight: tileBody.implicitHeight + Style.space(16)
 
-    PanelSeparator { foreground: root.foreground }
+    Behavior on color { ColorAnimation { duration: 60 } }
 
-    CursorSurface {
-      id: head
-      width: parent.width
-      implicitHeight: Style.space(30)
-      foreground: root.foreground
-      hasCursor: !sec.forced && headMouse.containsMouse
-
-      MouseArea {
-        id: headMouse
-        anchors.fill: parent
-        enabled: !sec.forced
-        hoverEnabled: true
-        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-        onClicked: ui.setOpen(sec.key, !sec.expanded)
-      }
+    Column {
+      id: tileBody
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      anchors.topMargin: Style.space(8)
+      spacing: Style.space(4)
 
       Row {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.leftMargin: Style.space(8)
-        anchors.rightMargin: Style.space(8)
-        spacing: Style.space(10)
-
-        SectionTitle {
-          id: header
-          anchors.verticalCenter: parent.verticalCenter
-          text: sec.title.toUpperCase()
-        }
+        width: parent.width
+        spacing: Style.space(6)
         Text {
+          id: flag
+          visible: tile.attention
           anchors.verticalCenter: parent.verticalCenter
-          width: Math.max(0, parent.width - header.width - chevron.width - parent.spacing * 2)
-          text: sec.expanded ? "" : sec.summary
-          textFormat: Text.PlainText
-          elide: Text.ElideRight
-          color: root.dim
+          text: "\u{f0026}"
+          color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
+        }
+        SectionTitle {
+          anchors.verticalCenter: parent.verticalCenter
+          width: Math.max(0, parent.width - chevron.width - parent.spacing - (flag.visible ? flag.width + parent.spacing : 0))
+          text: tile.title.toUpperCase()
+          color: tile.attention ? root.urgent : root.dim
+          elide: Text.ElideRight
         }
         Text {
           id: chevron
           anchors.verticalCenter: parent.verticalCenter
-          text: sec.expanded ? "\u{f0140}" : "\u{f0142}"
-          color: sec.forced ? root.tint(root.foreground, 0.25) : root.dim
+          text: "\u{f0142}"
+          color: root.dim
           font.family: root.fontFamily
-          font.pixelSize: Style.font.body
+          font.pixelSize: Style.font.caption
+        }
+      }
+
+      Flow {
+        id: chipFlow
+        width: parent.width
+        spacing: Style.space(4)
+        Repeater {
+          model: tile.chips
+          Rectangle {
+            required property string modelData
+            width: Math.min(chipText.implicitWidth + Style.space(12), chipFlow.width)
+            height: chipText.implicitHeight + 4
+            radius: Style.cornerRadius
+            color: root.tint(root.foreground, 0.08)
+            Text {
+              id: chipText
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(6)
+              anchors.verticalCenter: parent.verticalCenter
+              width: parent.width - Style.space(12)
+              text: modelData
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+          }
         }
       }
     }
 
-    Item {
-      width: parent.width
-      clip: true
-      visible: height > 0
-      height: sec.expanded ? body.implicitHeight : 0
-      opacity: sec.expanded ? 1 : 0
-
-      Behavior on height { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-      Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-
-      Column {
-        id: body
-        width: parent.width
-        spacing: Style.space(8)
-        topPadding: Style.space(2)
-        bottomPadding: Style.space(10)
-      }
+    MouseArea {
+      id: tileMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: tile.clicked()
     }
+  }
+
+  // Two tiles side by side, both as tall as the taller one.
+  component Pair: Row {
+    width: parent ? parent.width : implicitWidth
+    spacing: Style.space(8)
+    readonly property real tileWidth: Math.floor((width - spacing) / 2)
+    readonly property real tileHeight: Math.max(children[0].implicitHeight, children[1].implicitHeight)
+  }
+
+  // The way back from an open group: ‹ SETTINGS › GROUP, clickable as a row.
+  component Crumb: CursorSurface {
+    id: crumb
+    property string title: ""
+    width: parent ? parent.width : implicitWidth
+    implicitHeight: Style.space(30)
+    foreground: root.foreground
+    hasCursor: crumbMouse.containsMouse
+
+    MouseArea {
+      id: crumbMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.showShelf()
+    }
+
+    Row {
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(8)
+      spacing: Style.space(6)
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        text: "\u{f0141}"
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+      }
+      SectionTitle { anchors.verticalCenter: parent.verticalCenter; text: "SETTINGS" }
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        text: "\u{f0142}"
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+      }
+      SectionTitle { anchors.verticalCenter: parent.verticalCenter; text: crumb.title.toUpperCase(); color: root.foreground }
+    }
+  }
+
+  // One group's controls; shown in place of the shelf while it is open.
+  component Group: Column {
+    property string key: ""
+    visible: root.openGroup === key
+    width: parent ? parent.width : implicitWidth
+    spacing: Style.space(8)
+    topPadding: Style.space(2)
+    bottomPadding: Style.space(6)
   }
 
   // One line of the permission readout: state glyph, permission id, what
@@ -497,6 +655,27 @@ Panel {
     Caption {
       width: parent.width - Style.space(138) - parent.spacing * 2
       text: missing ? row.without : row.state === "unknown" ? row.feature + " — could not check" : row.feature
+    }
+  }
+
+  // One line of the checklist under the connect form: permission id and
+  // what it is for, in the order Immich's key dialog lists them.
+  component KeyRow: Row {
+    property var perm: ({})
+    width: parent ? parent.width : implicitWidth
+    spacing: Style.space(10)
+    leftPadding: Style.space(28)
+    Text {
+      width: Style.space(112)
+      text: perm.id
+      elide: Text.ElideRight
+      color: perm.required ? root.foreground : root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+    }
+    Caption {
+      width: parent.width - parent.leftPadding - Style.space(112) - parent.spacing
+      text: perm.feature
     }
   }
 
@@ -547,25 +726,90 @@ Panel {
           width: flick.width
           spacing: Style.space(10)
 
-          // ---- hero: title, status line, version pill, pause control
-          PanelHero {
+          // ---- hero: glyph · title + version pill / status line · transport
+          Item {
+            id: hero
             width: parent.width
-            title: "Immich background"
-            meta: root.serviceMissing ? "Service not loaded — enable the plugin" : root.service.statusText
-            detail: root.service && root.link.phase === "online"
-              ? ("Immich " + root.service.serverVersion + (root.service.accountName ? " · " + root.service.accountName : ""))
-              : ""
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            iconComponent: Component {
+            implicitHeight: Math.max(heroGlyph.implicitHeight, heroLabels.implicitHeight, transport.implicitHeight)
+            // The status line turns urgent when the link is the problem; a
+            // panel that is merely not set up yet stays quiet.
+            readonly property bool alarm: root.service && root.cfg.serverUrl !== "" && Link.serverAttention(root.link, root.cfg)
+
+            Text {
+              id: heroGlyph
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              text: "\uf03e"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.display
+            }
+
+            Column {
+              id: heroLabels
+              anchors.left: heroGlyph.right
+              anchors.leftMargin: Style.space(14)
+              anchors.right: transport.left
+              anchors.rightMargin: Style.space(12)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(2)
+
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+                Text {
+                  id: heroTitle
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Math.min(implicitWidth, Math.max(0, parent.width - (versionPill.visible ? versionPill.implicitWidth + parent.spacing : 0)))
+                  text: "Immich background"
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.title
+                  font.bold: true
+                }
+                Item { width: Math.max(0, parent.width - heroTitle.width - (versionPill.visible ? versionPill.implicitWidth : 0) - parent.spacing * 2); height: 1 }
+                BorderSurface {
+                  id: versionPill
+                  visible: root.service && root.link.phase === "online"
+                  anchors.verticalCenter: parent.verticalCenter
+                  implicitWidth: versionText.implicitWidth + Style.space(10)
+                  implicitHeight: versionText.implicitHeight + Style.space(4)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec("normal", root.foreground, Color.accent)
+                  radius: Style.cornerRadius
+                  Text {
+                    id: versionText
+                    anchors.centerIn: parent
+                    text: root.service ? "Immich " + root.service.serverVersion + (root.service.accountName ? " · " + root.service.accountName : "") : ""
+                    textFormat: Text.PlainText
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+                }
+              }
+
               Text {
-                text: ""
-                color: root.foreground
+                width: parent.width
+                text: (root.serviceMissing ? "Service not loaded — enable the plugin" : root.service.statusText).toUpperCase()
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: hero.alarm ? root.urgent : root.dim
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.display
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                font.letterSpacing: 1.2
               }
             }
-            trailingControl: Component {
+
+            Row {
+              id: transport
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(2)
               IconAction {
                 bordered: true
                 enabled: root.ready
@@ -573,70 +817,123 @@ Panel {
                 tooltipText: root.service && root.service.paused ? "Resume rotation (p)" : "Pause rotation (p)"
                 onClicked: root.service.setPaused(!root.service.paused)
               }
+              IconAction {
+                bordered: true
+                enabled: root.ready
+                iconText: "\u{f04ad}"
+                tooltipText: "Next photo (n)"
+                onClicked: root.service.showNext()
+              }
             }
           }
 
-          // ---- notices: anything that needs attention sits above the fold
+          // ---- attention: one slot for whatever needs the user, above the fold
           Notice {
             visible: root.service && root.service.stockBackgroundEnabled
             urgentTone: false
+            glyph: "\uf03e"
             text: "Omarchy's own background renderer is still enabled, so two things are drawing the desktop."
             Action { text: "Let Immich draw the background"; onClicked: root.service.takeOver() }
           }
 
           Notice {
-            visible: root.service && root.service.lastError !== ""
+            visible: root.service && root.link.detail !== "" && !root.editingConnection
+            glyph: "\u{f0026}"
+            text: root.link.detail
+            Action { text: "Edit server or API key"; onClicked: root.editConnection() }
+            Quiet {
+              visible: root.service && root.service.hasApiKey && root.cfg.serverUrl !== ""
+              text: "Check again"
+              fontSize: Style.font.body
+              onClicked: root.service.checkConnection()
+            }
+          }
+
+          // A server outage sets both the link detail and lastError to the
+          // same message; only say it once.
+          Notice {
+            visible: root.service && root.service.lastError !== "" && root.service.lastError !== root.link.detail
+            glyph: "\u{f0026}"
             text: root.service ? root.service.lastError : ""
           }
 
-          // ---- now showing: one card per screen that has its own photo
-          Column {
-            visible: root.service && root.service.showing.length > 0
+          // ---- stage: what is on screen, one card per photo
+          Flow {
+            id: stage
+            visible: list.length > 0
             width: parent.width
             spacing: Style.space(8)
+            readonly property var list: root.service ? root.service.showing : []
+            readonly property real cardWidth: list.length > 1 ? Math.floor((width - spacing) / 2) : width
 
-            PanelSeparator { foreground: root.foreground }
-
-            Row {
-              width: parent.width
-              leftPadding: Style.space(8)
-              spacing: Style.space(8)
-              SectionTitle { text: "NOW SHOWING" }
-              Text {
-                visible: root.service && root.service.poolSize > 0
-                anchors.baseline: parent.children[0].baseline
-                text: root.service ? root.service.poolSize + " in rotation" : ""
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            Flow {
-              id: cards
-              width: parent.width
-              spacing: Style.space(8)
-              readonly property var list: root.service ? root.service.showing : []
-              readonly property bool split: list.length > 1
-              readonly property real cardWidth: split ? Math.floor((width - spacing) / 2) : width
-
-              Repeater {
-                model: cards.list
-                ShowingCard { required property var modelData; entry: modelData; width: cards.cardWidth; stacked: cards.split }
-              }
-            }
-
-            Footer {
-              Quiet { text: "Next photo  \u{f0142}"; tooltipText: "Show the next photo (n)"; onClicked: root.service.showNext() }
+            Repeater {
+              model: stage.list
+              ShowingCard { required property var modelData; entry: modelData; width: stage.cardWidth }
             }
           }
 
-          // ---- connection
-          Section {
+          PanelSeparator { foreground: root.foreground }
+
+          // ---- shelf: the six groups, their values at a glance
+          Column {
+            visible: root.openGroup === ""
+            width: parent.width
+            spacing: Style.space(8)
+
+            Pair {
+              Tile {
+                width: parent.tileWidth; height: parent.tileHeight
+                title: root.groupTitles.server
+                attention: root.service ? Link.serverAttention(root.link, root.cfg) : false
+                chips: root.service ? Link.serverSummaryParts(root.link, root.cfg, root.service.permissions) : ["not configured"]
+                onClicked: root.showGroup("server")
+              }
+              Tile {
+                width: parent.tileWidth; height: parent.tileHeight
+                title: root.groupTitles.sources
+                attention: !Model.hasSource(root.cfg)
+                chips: Model.sourceSummaryParts(root.cfg, root.service ? root.service.albums : [])
+                onClicked: root.showGroup("sources")
+              }
+            }
+            Pair {
+              Tile {
+                width: parent.tileWidth; height: parent.tileHeight
+                title: root.groupTitles.filters
+                chips: Model.filterSummaryParts(root.cfg)
+                onClicked: root.showGroup("filters")
+              }
+              Tile {
+                width: parent.tileWidth; height: parent.tileHeight
+                title: root.groupTitles.rotation
+                chips: Model.rotationSummaryParts(root.cfg)
+                onClicked: root.showGroup("rotation")
+              }
+            }
+            Pair {
+              Tile {
+                width: parent.tileWidth; height: parent.tileHeight
+                title: root.groupTitles.display
+                chips: Model.displaySummaryParts(root.cfg)
+                onClicked: root.showGroup("display")
+              }
+              Tile {
+                width: parent.tileWidth; height: parent.tileHeight
+                title: root.groupTitles.downloads
+                chips: Model.downloadSummaryParts(root.cfg)
+                onClicked: root.showGroup("downloads")
+              }
+            }
+          }
+
+          // ---- one open group takes the shelf's place
+          Crumb {
+            visible: root.openGroup !== ""
+            title: root.groupTitles[root.openGroup] || ""
+          }
+
+          Group {
             key: "server"
-            title: "Server"
-            summary: root.service ? Link.serverSummary(root.link, root.cfg, root.service.permissions) : ""
-            forced: root.editingConnection || !root.hasServer || root.link.detail !== ""
 
             InfoRow {
               visible: !root.editingConnection
@@ -648,15 +945,12 @@ Panel {
                 : root.service.hasApiKey ? (root.link.phase === "online" ? "connected · API key in the keyring" : "API key in the keyring")
                 : "No API key stored"
               danger: root.link.detail !== ""
+              interactive: true
+              onClicked: root.editConnection()
               IconAction {
                 iconText: "\u{f03eb}"
                 tooltipText: "Edit server or API key"
-                onClicked: {
-                  urlField.text = root.cfg.serverUrl
-                  keyField.text = ""
-                  root.editingConnection = true
-                  Qt.callLater(function() { urlField.forceActiveFocus() })
-                }
+                onClicked: root.editConnection()
               }
             }
 
@@ -688,9 +982,27 @@ Panel {
                   else if (event.key === Qt.Key_Escape) { root.editingConnection = false; event.accepted = true }
                 }
               }
-              Caption {
-                text: "Create the key in Immich under Account settings → API keys with album.read, asset.read and asset.view. Optional: asset.download (Original size), user.read (names the account), person.read and tag.read (filters)."
+
+              Caption { text: "Create the key in Immich under Account settings → API keys and tick:" }
+
+              // The permissions as a checklist to tick off in Immich's key
+              // dialog, required first.
+              Column {
+                width: parent.width
+                spacing: Style.space(4)
+                SectionTitle { text: "REQUIRED"; leftPadding: Style.space(8) }
+                Repeater {
+                  model: Model.PERMISSIONS.filter(function(p) { return p.required })
+                  KeyRow { required property var modelData; perm: modelData }
+                }
+                Item { width: 1; height: Style.space(4) }
+                SectionTitle { text: "OPTIONAL"; leftPadding: Style.space(8) }
+                Repeater {
+                  model: Model.PERMISSIONS.filter(function(p) { return !p.required })
+                  KeyRow { required property var modelData; perm: modelData }
+                }
               }
+
               Row {
                 spacing: Style.space(8)
                 Action { text: "Connect"; enabled: urlField.text.trim() !== ""; onClicked: root.connectNow() }
@@ -758,12 +1070,8 @@ Panel {
             }
           }
 
-          // ---- sources
-          Section {
+          Group {
             key: "sources"
-            title: "Photos to draw from"
-            summary: Model.sourceSummary(root.cfg, root.service ? root.service.albums : [])
-            forced: !Model.hasSource(root.cfg)
 
             MultiSelect {
               id: albumSelect
@@ -846,13 +1154,10 @@ Panel {
             }
           }
 
-          // ---- filters
-          Section {
+          Group {
             key: "filters"
-            title: "Filters"
-            summary: Model.filterSummary(root.cfg)
 
-            Caption { text: "Filters narrow every source above. With no source ticked they apply to your whole library." }
+            Caption { text: "Filters narrow every source. With no source ticked they apply to your whole library." }
 
             Row {
               width: parent.width
@@ -947,11 +1252,8 @@ Panel {
             }
           }
 
-          // ---- rotation
-          Section {
+          Group {
             key: "rotation"
-            title: "Rotation"
-            summary: Model.rotationSummary(root.cfg)
 
             Choice {
               id: intervalDropdown
@@ -994,11 +1296,8 @@ Panel {
             }
           }
 
-          // ---- display
-          Section {
+          Group {
             key: "display"
-            title: "Display"
-            summary: Model.displaySummary(root.cfg)
 
             Choice {
               id: transitionDropdown
@@ -1066,11 +1365,8 @@ Panel {
             }
           }
 
-          // ---- network
-          Section {
+          Group {
             key: "downloads"
-            title: "Downloads"
-            summary: Model.downloadSummary(root.cfg)
 
             Choice {
               id: qualityDropdown
@@ -1103,7 +1399,7 @@ Panel {
             Quiet {
               text: "Re-index"
               enabled: root.ready && !root.service.busy
-              tooltipText: "Rebuild the list of photos from the sources and filters above"
+              tooltipText: "Rebuild the list of photos from the sources and filters"
               onClicked: root.service.refreshPool(true)
             }
             Quiet {

@@ -130,6 +130,46 @@ test("per-monitor: one photo per screen, each avoiding the other", () => {
   assert.deepEqual(state.fetchQueue.filter(j => j.purpose === "show").map(j => [j.id, j.target]), [[U(3), "DP-2"]])
 })
 
+test("restored photo with per-monitor on: the first screen keeps it, the others get their own once the pool is known", () => {
+  const { state, commands } = run([
+    { type: "screensChanged", screens: ["DP-1", "DP-2"] },
+    { type: "restored", path: cachePath(U(1)), id: U(1) },
+    settings({ perMonitor: true }),
+    { type: "poolLoaded", pool: pool(1, 2, 3) }
+  ])
+  assert.deepEqual(state.assignments, { "DP-1": { path: cachePath(U(1)), id: U(1) } }, "the restored photo stays on the first screen, nothing on \"*\"")
+  assert.deepEqual(ofType(commands, "display").map(c => c.target), ["*"], "the first screen is not redrawn")
+  const f = ofType(commands, "fetch")
+  assert.equal(f.length, 1)
+  assert.equal(f[0].target, "DP-2")
+  assert.equal(f[0].id, U(3), "a photo the first screen is not showing")
+  const landed = Engine.step(state, { type: "fetched", id: U(3), path: cachePath(U(3)) })
+  assert.deepEqual(landed.state.assignments["DP-2"], { path: cachePath(U(3)), id: U(3) })
+  assert.equal(landed.state.assignments["DP-1"].id, U(1))
+
+  // Same restore without per-monitor: one photo everywhere, nothing fetched to show.
+  const one = run([
+    { type: "screensChanged", screens: ["DP-1", "DP-2"] },
+    { type: "restored", path: cachePath(U(1)), id: U(1) },
+    settings(), { type: "poolLoaded", pool: pool(1, 2, 3) }
+  ])
+  assert.deepEqual(one.state.assignments, { "*": { path: cachePath(U(1)), id: U(1) } })
+  assert.equal(ofType(one.commands, "fetch").filter(c => c.purpose === "show").length, 0)
+
+  // Restore arriving after the pool spreads just the same.
+  const late = run([
+    { type: "screensChanged", screens: ["DP-1", "DP-2"] },
+    settings({ perMonitor: true }),
+    { type: "poolLoaded", pool: pool(1, 2, 3) },
+    { type: "fetched", id: U(3), path: cachePath(U(3)) },
+    { type: "fetched", id: U(2), path: cachePath(U(2)) },
+    { type: "restored", path: cachePath(U(1)), id: U(1) }
+  ])
+  assert.deepEqual(late.state.assignments, { "DP-1": { path: cachePath(U(1)), id: U(1) } })
+  const jobs = late.state.fetchQueue.concat(late.state.inFlight ? [late.state.inFlight] : [])
+  assert.ok(jobs.some(j => j.purpose === "show" && j.target === "DP-2" && j.id !== U(1)), "a photo of its own is on the way for the second screen")
+})
+
 test("screen attached: restores its assignment without touching history", () => {
   const r = run([
     { type: "screensChanged", screens: ["DP-1"] },

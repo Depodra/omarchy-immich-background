@@ -401,12 +401,17 @@ function qualityOptions(perms, current) {
   })
 }
 
-// Section summaries shown while a section is collapsed.
+// Section summaries: the value tokens a settings group shows on its shelf
+// tile while it is closed (`*SummaryParts`), and the same joined into one
+// line for tooltips and the CLI (`*Summary`). A group with nothing set
+// still gets one token, so a tile is never blank.
 function shortLabel(label) {
   return String(label).replace(/\s*\(.*$/, "").toLowerCase()
 }
 
-function sourceSummary(settings, albums) {
+function joinParts(parts) { return parts.join(" · ") }
+
+function sourceSummaryParts(settings, albums) {
   var parts = []
   if (settings.albumIds.length) {
     var names = settings.albumIds.map(function(id) {
@@ -419,10 +424,12 @@ function sourceSummary(settings, albums) {
   if (settings.includeFavorites) parts.push("favourites")
   if (settings.notInAlbum) parts.push("loose photos")
   if (settings.sharedLinks.length) parts.push(settings.sharedLinks.length + (settings.sharedLinks.length === 1 ? " shared link" : " shared links"))
-  return parts.length ? parts.join(" · ") : "nothing selected"
+  return parts.length ? parts : ["nothing selected"]
 }
 
-function filterSummary(settings) {
+function sourceSummary(settings, albums) { return joinParts(sourceSummaryParts(settings, albums)) }
+
+function filterSummaryParts(settings) {
   var parts = []
   if (settings.personIds.length) parts.push(settings.personIds.length + (settings.personIds.length === 1 ? " person" : " people"))
   if (settings.tagIds.length) parts.push(settings.tagIds.length + (settings.tagIds.length === 1 ? " tag" : " tags"))
@@ -430,23 +437,29 @@ function filterSummary(settings) {
   if (settings.takenAfter !== "" || settings.takenBefore !== "")
     parts.push((settings.takenAfter || "…") + " – " + (settings.takenBefore || "…"))
   if (settings.landscapeOnly) parts.push("landscape")
-  return parts.length ? parts.join(" · ") : "none"
+  return parts.length ? parts : ["none"]
 }
 
-function rotationSummary(settings) {
+function filterSummary(settings) { return joinParts(filterSummaryParts(settings)) }
+
+function rotationSummaryParts(settings) {
   var parts = [labelFor(INTERVALS, String(settings.intervalMinutes)).toLowerCase(), labelFor(ORDERS, settings.order).toLowerCase()]
   if (settings.onBattery === "slow") parts.push("slower on battery")
   else if (settings.onBattery === "pause") parts.push("paused on battery")
-  return parts.join(" · ")
+  return parts
 }
 
-function displaySummary(settings) {
+function rotationSummary(settings) { return joinParts(rotationSummaryParts(settings)) }
+
+function displaySummaryParts(settings) {
   var parts = [settings.fillMode === "fit" ? "fit" : "crop", shortLabel(labelFor(TRANSITIONS, settings.transition))]
   if (settings.kenBurns) parts.push("Ken Burns")
   if (settings.perMonitor) parts.push("per screen")
   if (settings.captionOverlay !== "off") parts.push("caption")
-  return parts.join(" · ")
+  return parts
 }
+
+function displaySummary(settings) { return joinParts(displaySummaryParts(settings)) }
 
 // The lines drawn over the photo when the caption overlay is on: place and
 // date, the file name, the album. Empty lines are dropped; an asset with
@@ -461,9 +474,11 @@ function overlayLines(asset, formatDate) {
   return lines
 }
 
-function downloadSummary(settings) {
-  return shortLabel(labelFor(QUALITIES, settings.quality)) + " · " + settings.prefetchCount + " ahead"
+function downloadSummaryParts(settings) {
+  return [shortLabel(labelFor(QUALITIES, settings.quality)), settings.prefetchCount + " ahead"]
 }
+
+function downloadSummary(settings) { return joinParts(downloadSummaryParts(settings)) }
 
 // A shared link pasted from Immich: https://host[:port]/share/<key>, with
 // any path before /share/ and anything after the key ignored. Returns
