@@ -35,7 +35,11 @@
 #   the key; a 3xx is an error, and the version probe reports where the
 #   server wanted to send us so the user can enter that address instead.
 # - The key reaches curl as a config document on stdin (--config -): never
-#   argv, never the environment, never a file.
+#   argv, never the environment, never a file. Shared-link keys and the
+#   filters document that carries them reach jq on stdin too: no credential
+#   is ever an argument to any process this script starts.
+# - curl runs with --disable (-q), so a ~/.curlrc cannot re-enable
+#   redirects or switch on verbose output behind these guarantees.
 # - Every response is capped with --max-filesize, which aborts a transfer the
 #   moment it passes the limit, with or without a Content-Length. On top of
 #   that every list is truncated and every string field cut to 200
@@ -87,10 +91,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Options every curl call gets: quiet but with errors, no URL globbing,
-# http(s) only, the connect timeout, and the TLS choices from the panel.
+# Options every curl call gets: no ~/.curlrc (--disable has to come first,
+# so a user's own "location" or "verbose" cannot undo what follows), quiet
+# but with errors, no URL globbing, http(s) only, the connect timeout, and
+# the TLS choices from the panel.
 curl_base() {
-  printf '%s\n' --silent --show-error --globoff --proto '=http,https' --connect-timeout "$CURL_TIMEOUT"
+  printf '%s\n' --disable --silent --show-error --globoff --proto '=http,https' --connect-timeout "$CURL_TIMEOUT"
   [[ ${IMMICH_BG_INSECURE:-0} == 1 ]] && printf '%s\n' --insecure
   [[ -n ${IMMICH_BG_CACERT:-} ]] && printf '%s\n' --cacert "$IMMICH_BG_CACERT"
   return 0
@@ -174,7 +180,12 @@ verdict() {
   esac
 }
 
-version_string() { jq -r '"\(.major // 0).\(.minor // 0).\(.patch // 0)"' <<<"$1"; }
+# "major.minor.patch" from the version document, each part reduced to a
+# whole number in 0..999999: a field the server did not send as one cannot
+# reach the arithmetic in cmd_check or the panel.
+VERSION_JQ='def n: (. // 0) | tonumber? // 0 | floor | if . < 0 then 0 elif . > 999999 then 999999 else . end;'
+version_string() { jq -r "$VERSION_JQ"'"\(.major | n).\(.minor | n).\(.patch | n)"' <<<"$1"; }
+version_part() { jq -r --arg k "$2" "$VERSION_JQ"'.[$k] | n' <<<"$1"; }
 
 # One request per permission the plugin can use. asset.view/asset.download
 # need a real asset id, taken from the search probe; without one they stay
@@ -226,7 +237,7 @@ cmd_check() {
   esac
   jq -e 'type == "object" and (.major | type) == "number"' <<<"$version" >/dev/null 2>&1 \
     || { jq -nc --arg m "$url did not answer like an Immich server" '{ok:false,error:$m}'; exit 1; }
-  major=$(jq -r '.major // 0' <<<"$version"); minor=$(jq -r '.minor // 0' <<<"$version")
+  major=$(version_part "$version" major); minor=$(version_part "$version" minor)
   if (( major < 3 || (major == 3 && minor < 1) )); then
     jq -nc --arg v "$(version_string "$version")" '{ok:false,error:("Immich \($v) is older than the supported 3.1")}'
     exit 1
@@ -324,18 +335,27 @@ search_pages() {
 # A shared link is its own source with its own server and auth. Its assets
 # are tagged with the link so fetch knows how to authenticate.
 shared_link_assets() {
-  local link="$1" landscape="$2" share_url share_key resp
-  [[ $link =~ ^(https?://[A-Za-z0-9.-]+(:[0-9]+)?)/share/([A-Za-z0-9_-]{1,128})$ ]] || die "not a shared link: $link" 2
+  local link="$1" landscape="$2" share_url share_key resp shown=""
+  # A refusal names the host alone (no userinfo either): everything after
+  # it is the key, and stderr ends up in the panel and the shell log.
+  [[ $link == *://* ]] && { shown="${link#*://}"; shown="${shown%%/*}"; shown="${shown##*@}"; }
+  [[ $link =~ ^(https?://[A-Za-z0-9.-]+(:[0-9]+)?)/share/([A-Za-z0-9_-]{1,128})$ ]] \
+    || die "not a shared link: ${shown:-?}/share/… (expected https://host[:port]/share/<key>)" 2
   share_url="${BASH_REMATCH[1]}"; share_key="${BASH_REMATCH[3]}"
   local saved_url="$url"
   url="$share_url"; SHARE_KEY="$share_key"
   resp=$(api "$url/api/shared-links/me") || die "shared link failed: $share_url/share/…"
   url="$saved_url"; SHARE_KEY=""
-  jq -c --argjson landscape "$landscape" --arg su "$share_url" --arg sk "$share_key" --arg re "$RE_UUID" --argjson f "$FIELD" --argjson max "$MAX_ASSETS" \
-    --slurpfile acc "$POOL_TMP" "$ASSET_JQ"'
-    ((.album // {}).albumName | str) as $album
-    | ($acc[0] + [ ((.assets // []) + ((.album // {}).assets // []))[] | keep($landscape) | . + {album: $album, shareUrl: $su, shareKey: $sk} ]) | .[:$max]' \
-    <<<"$resp" > "$POOL_TMP.next"
+  # The key reaches jq on stdin, ahead of the response, never as --arg: a
+  # jq argument is a command line like any other. It matched
+  # [A-Za-z0-9_-]+ above, so quoting it makes a JSON string literal.
+  { printf '"%s"\n' "$share_key"; printf '%s\n' "$resp"; } \
+    | jq -c --argjson landscape "$landscape" --arg su "$share_url" --arg re "$RE_UUID" --argjson f "$FIELD" --argjson max "$MAX_ASSETS" \
+      --slurpfile acc "$POOL_TMP" "$ASSET_JQ"'
+      . as $sk | input
+      | ((.album // {}).albumName | str) as $album
+      | ($acc[0] + [ ((.assets // []) + ((.album // {}).assets // []))[] | keep($landscape) | . + {album: $album, shareUrl: $su, shareKey: $sk} ]) | .[:$max]' \
+      > "$POOL_TMP.next"
   mv "$POOL_TMP.next" "$POOL_TMP"
 }
 
@@ -391,7 +411,11 @@ cmd_pool() {
   min=$(jq -r '.minRating' <<<"$filters")
   ratings=()
   if (( min > 0 )); then for (( star = min; star <= 5; star++ )); do ratings+=("$star"); done; else ratings=(0); fi
-  POOL_TMP=$(mktemp)
+  # The working list carries shared-link keys, so it lives beside the
+  # destination in the private state directory (made ours and 0700 by
+  # state.py), not in the shared temp directory; the EXIT trap removes it.
+  "$here/state.py" mkdir "$(dirname "$out")"
+  POOL_TMP=$(mktemp -p "$(dirname "$out")" .pool.XXXXXXXX)
   printf '[]' > "$POOL_TMP"
   count=0
   for source in "${sources[@]}"; do
@@ -408,8 +432,11 @@ cmd_pool() {
   done < <(jq -r '.sharedLinks[]' <<<"$filters")
   (( count > 0 )) || die "no photo source configured" 2
   count=$(jq 'unique_by(.id) | length' "$POOL_TMP")
-  jq -c --arg key "$raw" --arg now "$(date +%s)" --argjson max "$MAX_ASSETS" \
-    '{fetchedAt: ($now | tonumber), filterKey: $key, assets: (unique_by(.id) | .[:$max])}' "$POOL_TMP" \
+  # The filters document becomes filterKey verbatim. It can hold shared-link
+  # keys, so it reaches jq as one raw string on stdin (-Rs), never as --arg;
+  # the asset list comes in by file.
+  printf '%s' "$raw" | jq -Rsc --arg now "$(date +%s)" --argjson max "$MAX_ASSETS" --slurpfile pool "$POOL_TMP" \
+    '{fetchedAt: ($now | tonumber), filterKey: ., assets: ($pool[0] | unique_by(.id) | .[:$max])}' \
     | "$here/state.py" write "$out" "$POOL_MAX_BYTES"
   echo "$count"
 }

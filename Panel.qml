@@ -83,11 +83,10 @@ Panel {
   }
 
   function addSharedLink() {
-    var parsed = Model.parseSharedLink(shareField.text)
-    if (!parsed) { shareError.visible = true; return }
+    var clean = Model.canonicalSharedLink(shareField.text)
+    if (clean === "") { shareError.visible = true; return }
     shareError.visible = false
     var next = cfg.sharedLinks.slice()
-    var clean = parsed.url + "/share/" + parsed.key
     if (next.indexOf(clean) === -1) next.push(clean)
     save({ sharedLinks: next })
     shareField.text = ""
@@ -209,6 +208,7 @@ Panel {
         width: parent.width
         wrapMode: Text.WordWrap
         text: notice.text
+        textFormat: Text.PlainText
         color: notice.urgentTone ? root.urgent : root.foreground
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
@@ -341,6 +341,7 @@ Panel {
             id: screenLabel
             anchors.centerIn: parent
             text: card.entry.screen || ""
+            textFormat: Text.PlainText
             color: "white"
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -432,6 +433,7 @@ Panel {
           anchors.verticalCenter: parent.verticalCenter
           width: Math.max(0, parent.width - header.width - chevron.width - parent.spacing * 2)
           text: sec.expanded ? "" : sec.summary
+          textFormat: Text.PlainText
           elide: Text.ElideRight
           color: root.dim
           font.family: root.fontFamily
@@ -833,7 +835,7 @@ Panel {
                 readonly property var parsed: Model.parseSharedLink(modelData)
                 glyph: "\u{f0337}"
                 title: parsed ? root.host(parsed.url) : modelData
-                detail: parsed ? "share/" + parsed.key + " · no key needed" : ""
+                detail: parsed ? "share/" + Model.maskKey(parsed.key) + " · no key needed" : ""
                 IconAction {
                   iconText: "\u{f0156}"
                   tooltipText: "Remove this shared link"

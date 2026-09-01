@@ -76,15 +76,20 @@ theme, and is built to sit quietly on a laptop battery.
   line, never the environment, never a file — and the shell process itself
   only ever asks *whether* a key is stored.
 - Shared-link keys travel the same way: the filters that index a link and the
-  credentials that download from it go to `immich.sh` on stdin, the settings
-  file that holds them is written through stdin, and *Copy link* hands the
-  URL to `wl-copy` on stdin. The one deliberate exception is *Open in
-  Immich*, which passes the link to `xdg-open` — the browser has to receive
-  it, as it would from any other app.
+  credentials that download from it go to `immich.sh` on stdin, `immich.sh`
+  hands them on to `jq` on stdin (a `--arg` is a command line too), the
+  settings file that holds them is written through stdin, and *Copy link*
+  hands the URL to `wl-copy` on stdin. The one deliberate exception is *Open
+  in Immich*, which passes the link to `xdg-open` — the browser has to
+  receive it, as it would from any other app. The test suite runs the scripts
+  with `jq` and `curl` shims that log every argument they are given and
+  asserts that no key ever appears.
 - No request follows a redirect: `curl` forwards custom headers such as
   `x-api-key` across hosts, so a redirecting server could otherwise be handed
   the key. The unauthenticated version probe does not follow one either; it
-  reports the address the server wanted so you can enter that instead.
+  reports the address the server wanted so you can enter that instead. `curl`
+  runs with `--disable`, so a `location` or `verbose` line in your own
+  `~/.curlrc` cannot quietly undo either guarantee.
 - Every response is capped — 16 MiB per API call, 256 MiB per image, and
   `--max-filesize` aborts a transfer the moment it passes the limit, with or
   without a `Content-Length`. Every list is cut (2000 albums, 1000 people,
@@ -101,10 +106,11 @@ theme, and is built to sit quietly on a laptop battery.
   written through.
 - Downloaded photos and the photo index are user-only (mode 700 / 600); only
   JPEG, PNG, WebP, GIF and BMP downloads are accepted; asset ids must be
-  UUIDs; and a file name a script hands back is used only if it lies in the
-  cache and names the asset that was asked for.
+  UUIDs; and a file name a script hands back is used only if it lies directly
+  in the cache and names the asset that was asked for.
 - Server-supplied strings render as plain text everywhere: the overlay, the
-  panel and notifications.
+  panel and notifications. Angle brackets are neutralised at the boundary as
+  well, so a component that auto-detects rich text never sees a tag.
 
 ## Requirements
 
@@ -260,8 +266,9 @@ quickshell log -p /usr/share/omarchy/shell -t 100
 and can misbehave on request (redirects, an oversized or over-long album
 list, slow answers); `tests/run.sh` drives `scripts/immich.sh` through every
 source, filter and download path against it, checks the boundaries above
-(redirect refusal, response and list caps, credentials absent from every
-command line mid-request, every `state.py` refusal), then runs the node
+(redirect refusal with and without a `~/.curlrc`, response and list caps,
+credentials absent from every `jq` and `curl` argument list and from `/proc`
+mid-request, every `state.py` refusal), then runs the node
 suites. `node --test tests/*.test.js`
 runs just those: `engine.test.js` replays scenarios (metered, failed download,
 per-monitor, decode failure, exclude…) against the reducer and asserts the

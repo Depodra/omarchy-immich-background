@@ -44,6 +44,15 @@ function clip(v, max) {
   return s.length > max ? s.substring(0, max) : s
 }
 
+// A string for display: cut to `max`, with angle brackets swapped for their
+// single-quote look-alikes. A Qt Text left in AutoText treats any tag on
+// the first line as rich text (and would fetch an <img>), and the shell's
+// own components cannot be told otherwise, so nothing a server or a script
+// sends can hold a tag by the time it reaches one.
+function plain(v, max) {
+  return clip(v, max).replace(/</g, "‹").replace(/>/g, "›")
+}
+
 var DEFAULTS = {
   serverUrl: "",
   // ---- sources
@@ -199,6 +208,12 @@ function uuidList(v, maxItems) {
   return stringList(v, maxItems, 64).filter(isUuid)
 }
 
+function uniqueStrings(list) {
+  var out = []
+  for (var i = 0; i < list.length; i++) if (out.indexOf(list[i]) === -1) out.push(list[i])
+  return out
+}
+
 function clampInt(v, fallback, min, max) {
   var n = parseInt(String(v), 10)
   if (!isFinite(n)) n = fallback
@@ -232,7 +247,7 @@ function normalize(raw) {
     albumIds: uuidList(src.albumIds, LIMITS.ids),
     includeFavorites: bool(src.includeFavorites, d.includeFavorites),
     notInAlbum: bool(src.notInAlbum, d.notInAlbum),
-    sharedLinks: stringList(src.sharedLinks, LIMITS.links).filter(function(u) { return parseSharedLink(u) !== null }),
+    sharedLinks: uniqueStrings(stringList(src.sharedLinks, LIMITS.links).map(canonicalSharedLink).filter(function(u) { return u !== "" })),
     personIds: uuidList(src.personIds, LIMITS.ids),
     tagIds: uuidList(src.tagIds, LIMITS.ids),
     minRating: clampInt(src.minRating, d.minRating, 0, 5),
@@ -263,9 +278,10 @@ function normalize(raw) {
 }
 
 // ---- what comes back from the scripts, reduced to the shape the plugin
-// uses: known fields only, ids that are UUIDs, strings cut, lists capped.
-// The scripts already emit no more than this; these are the shell's own
-// checks, so a script's output is never trusted for its shape or size.
+// uses: known fields only, ids that are UUIDs, strings cut with their angle
+// brackets neutralised (plain), lists capped. The scripts already emit no
+// more than this; these are the shell's own checks, so a script's output is
+// never trusted for its shape, size or content.
 
 function finiteInt(v, fallback) {
   var n = parseInt(String(v), 10)
@@ -281,7 +297,7 @@ function sanitizeList(raw, maxItems) {
     if (!item || typeof item !== "object" || !isUuid(item.id)) continue
     out.push({
       id: String(item.id),
-      name: clip(item.name, LIMITS.field),
+      name: plain(item.name, LIMITS.field),
       count: Math.max(0, finiteInt(item.count, 0)),
       shared: item.shared === true
     })
@@ -296,11 +312,11 @@ function sanitizeAsset(raw) {
     id: String(raw.id),
     w: Math.max(0, finiteInt(raw.w, 0)),
     h: Math.max(0, finiteInt(raw.h, 0)),
-    taken: clip(raw.taken, 64),
-    city: clip(raw.city, LIMITS.field),
-    country: clip(raw.country, LIMITS.field),
-    name: clip(raw.name, LIMITS.field),
-    album: clip(raw.album, LIMITS.field)
+    taken: plain(raw.taken, 64),
+    city: plain(raw.city, LIMITS.field),
+    country: plain(raw.country, LIMITS.field),
+    name: plain(raw.name, LIMITS.field),
+    album: plain(raw.album, LIMITS.field)
   }
   if (SHARE_HOST_RE.test(String(raw.shareUrl || "")) && SHARE_KEY_RE.test(String(raw.shareKey || ""))) {
     asset.shareUrl = String(raw.shareUrl)
@@ -335,15 +351,18 @@ function sanitizePermissions(raw) {
   return out
 }
 
-// The connection check: { ok, version, name, email, error }.
+// The connection check: { ok, version, name, email, error }. The version is
+// kept only as three numbers of at most six digits, which is all the script
+// emits; anything else is "".
 function sanitizeCheck(raw) {
   if (!raw || typeof raw !== "object") return null
+  var version = clip(raw.version, 32)
   return {
     ok: raw.ok === true,
-    version: clip(raw.version, 32),
-    name: clip(raw.name, LIMITS.field),
-    email: clip(raw.email, LIMITS.field),
-    error: clip(raw.error, LIMITS.text)
+    version: /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(version) ? version : "",
+    name: plain(raw.name, LIMITS.field),
+    email: plain(raw.email, LIMITS.field),
+    error: plain(raw.error, LIMITS.text)
   }
 }
 
@@ -446,13 +465,30 @@ function downloadSummary(settings) {
   return shortLabel(labelFor(QUALITIES, settings.quality)) + " · " + settings.prefetchCount + " ahead"
 }
 
-// A shared link pasted from Immich: https://host/share/<key>. Returns
-// { url, key } with the server base URL, or null when it is not one.
+// A shared link pasted from Immich: https://host[:port]/share/<key>, with
+// any path before /share/ and anything after the key ignored. Returns
+// { url, key } with the server base URL, or null when it is not one. The
+// host and the key must satisfy the same rules immich.sh applies, so a
+// link the panel accepts is never one the script then refuses.
 function parseSharedLink(text) {
   var s = String(text || "").trim()
   var m = /^(https?:\/\/[^\/\s]+)(?:\/[^\s?#]*)?\/share\/([A-Za-z0-9_\-]+)\/?(?:[?#].*)?$/.exec(s)
-  if (!m) return null
+  if (!m || !SHARE_HOST_RE.test(m[1]) || !SHARE_KEY_RE.test(m[2])) return null
   return { url: m[1], key: m[2] }
+}
+
+// The one form a shared link is stored and sent in, "https://host/share/<key>",
+// or "" when the text is not a shared link.
+function canonicalSharedLink(text) {
+  var p = parseSharedLink(text)
+  return p ? p.url + "/share/" + p.key : ""
+}
+
+// A share key as the panel shows it: enough to tell links apart, not
+// enough to use.
+function maskKey(key) {
+  var k = String(key || "")
+  return k.length > 6 ? k.substring(0, 4) + "…" : "…"
 }
 
 // True when there is at least one source of photos to draw from. Filters
@@ -624,6 +660,18 @@ function assetIdFromPath(path) {
   if (dot === -1) return ""
   var id = name.substring(0, dot)
   return isUuid(id) ? id : ""
+}
+
+// The asset id of one of our own downloads: `dir/<uuid>.<ext>` exactly —
+// directly in the cache directory, no further path segments (so no `..`),
+// named for an asset — or "" for anything else. Every path a script or a
+// symlink hands back is admitted to the cache through this.
+function cachedAssetId(path, dir) {
+  var s = String(path || ""), d = String(dir || "")
+  if (d === "" || s.indexOf(d + "/") !== 0) return ""
+  var rest = s.substring(d.length + 1)
+  if (rest === "" || rest.indexOf("/") !== -1) return ""
+  return assetIdFromPath(rest)
 }
 
 // Tolerant JSON read for the plugin's own state files.

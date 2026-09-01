@@ -45,6 +45,9 @@ REDIRECT = os.environ.get("MOCK_REDIRECT", "") != ""
 # MOCK_VERSION_REDIRECT=1: the unauthenticated /api/server/version probe
 # answers 302 to another host. The client must report it, not follow it.
 VERSION_REDIRECT = os.environ.get("MOCK_VERSION_REDIRECT", "") != ""
+# MOCK_VERSION_JUNK=1: the version document carries a non-numeric minor and
+# a null patch, to exercise the probe's reduction of every part to a number.
+VERSION_JUNK = os.environ.get("MOCK_VERSION_JUNK", "") != ""
 # MOCK_HUGE=<bytes>: /api/albums streams a chunked (no Content-Length) JSON
 # array of about that many bytes, to exercise the response-size cap.
 HUGE = int(os.environ.get("MOCK_HUGE", "0") or 0)
@@ -97,6 +100,7 @@ class H(BaseHTTPRequestHandler):
     if p == "/api/server/version":
       if VERSION_REDIRECT:
         self.send_response(302); self.send_header("Location", "https://photos.example.invalid/api/server/version"); self.send_header("Content-Length", "0"); self.end_headers(); return
+      if VERSION_JUNK: return self.send_json({"major": 3, "minor": "<img src=x>", "patch": None})
       return self.send_json({"major": 3, "minor": 1, "patch": 0})
     if p == "/api/shared-links/me":
       if not self.auth(allow_share=True): return

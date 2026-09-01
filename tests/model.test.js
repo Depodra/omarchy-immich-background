@@ -56,7 +56,7 @@ test("needsServer: shared links alone need no key, anything else does", () => {
 const UA = "a0000000-0000-4000-8000-00000000000a"
 test("normalize caps every list and string it keeps", () => {
   const many = Array.from({ length: 500 }, (_, i) => "c0000000-0000-4000-8000-" + String(i).padStart(12, "0"))
-  const s = m.normalize({ albumIds: many, personIds: many, tagIds: ["x", UA], sharedLinks: Array(80).fill("https://p/share/k"), serverUrl: "https://" + "h".repeat(2000), caCertPath: "/" + "c".repeat(5000) })
+  const s = m.normalize({ albumIds: many, personIds: many, tagIds: ["x", UA], sharedLinks: Array.from({ length: 80 }, (_, i) => "https://p/share/k" + i), serverUrl: "https://" + "h".repeat(2000), caCertPath: "/" + "c".repeat(5000) })
   assert.equal(s.albumIds.length, m.LIMITS.ids); assert.equal(s.personIds.length, m.LIMITS.ids)
   assert.deepEqual(s.tagIds, [UA], "ids that are not UUIDs are dropped")
   assert.equal(s.sharedLinks.length, m.LIMITS.links)
@@ -93,10 +93,39 @@ test("sanitizeList, sanitizePermissions, sanitizeCheck, assetIdFromPath", () => 
   assert.deepEqual(Object.keys(perms), m.PERMISSIONS.map(p => p.id))
   assert.equal(perms["album.read"], true); assert.equal(perms["asset.read"], null); assert.equal(perms["tag.read"], false); assert.equal("bogus" in perms, false)
   assert.equal(m.sanitizePermissions("x"), null)
-  const c = m.sanitizeCheck({ ok: true, version: "3.1.0" + "9".repeat(100), name: 5, error: null })
-  assert.equal(c.ok, true); assert.equal(c.version.length, 32); assert.equal(c.name, "5"); assert.equal(c.error, "")
+  const c = m.sanitizeCheck({ ok: true, version: "3.1.0", name: 5, error: null })
+  assert.equal(c.ok, true); assert.equal(c.version, "3.1.0"); assert.equal(c.name, "5"); assert.equal(c.error, "")
+  assert.equal(m.sanitizeCheck({ version: "3.1.0" + "9".repeat(100) }).version, "", "a version is three numbers of at most six digits")
   assert.equal(m.sanitizeCheck({ ok: "true" }).ok, false)
   assert.equal(m.assetIdFromPath("/c/" + UA + ".jpg"), UA)
   assert.equal(m.assetIdFromPath("/c/" + "0".repeat(36) + "-.jpg"), "", "36 chars is not enough, it must be a UUID")
   assert.equal(m.assetIdFromPath("/c/x.jpg"), "")
+})
+
+test("plain neutralises markup; shared links: script-compatible hosts, one canonical form, masked keys", () => {
+  assert.equal(m.plain("<img src=x> & y", 100), "‹img src=x› & y")
+  assert.equal(m.plain("x".repeat(10), 4), "xxxx"); assert.equal(m.plain(null, 4), "")
+  assert.equal(m.parseSharedLink("https://user@p.example.com/share/AbC"), null, "userinfo is not a host")
+  assert.equal(m.parseSharedLink("https://p.example.com/share/" + "k".repeat(129)), null, "a key over 128 characters")
+  assert.deepEqual(m.parseSharedLink("https://p.example.com:8443/immich/share/AbC/"), { url: "https://p.example.com:8443", key: "AbC" })
+  assert.equal(m.canonicalSharedLink("https://p.example.com/x/share/AbC?y#z"), "https://p.example.com/share/AbC")
+  assert.equal(m.canonicalSharedLink("https://p.example.com/albums/1"), "")
+  assert.deepEqual(m.normalize({ sharedLinks: ["https://p/x/share/k", "https://p/share/k", "https://u@p/share/k"] }).sharedLinks, ["https://p/share/k"],
+    "stored in one form, once, and only when the script would accept it")
+  assert.equal(m.maskKey("AbCdEfGhIj"), "AbCd…"); assert.equal(m.maskKey("short"), "…")
+})
+
+test("sanitizers neutralise markup; cachedAssetId admits only dir/<uuid>.<ext>", () => {
+  assert.equal(m.sanitizeList([{ id: UA, name: "<b>A</b>" }], 5)[0].name, "‹b›A‹/b›")
+  const a = m.sanitizePool({ assets: [{ id: UA, city: "<i>x", album: "a>b" }] }).assets[0]
+  assert.equal(a.city, "‹i›x"); assert.equal(a.album, "a›b")
+  assert.equal(m.sanitizeCheck({ ok: true, version: "3.<b>1</b>.0" }).version, "")
+  assert.equal(m.sanitizeCheck({ error: "<a href=x>y</a>" }).error, "‹a href=x›y‹/a›")
+  const dir = "/home/u/.cache/immich-background"
+  assert.equal(m.cachedAssetId(dir + "/" + UA + ".jpg", dir), UA)
+  assert.equal(m.cachedAssetId(dir + "-x/" + UA + ".jpg", dir), "", "a sibling directory sharing the prefix")
+  assert.equal(m.cachedAssetId(dir + "/../x/" + UA + ".jpg", dir), "", "no path segments after the directory")
+  assert.equal(m.cachedAssetId(dir + "/sub/" + UA + ".jpg", dir), "")
+  assert.equal(m.cachedAssetId(dir + "/x.jpg", dir), ""); assert.equal(m.cachedAssetId(dir + "/", dir), "")
+  assert.equal(m.cachedAssetId("", dir), ""); assert.equal(m.cachedAssetId(dir + "/" + UA + ".jpg", ""), "")
 })

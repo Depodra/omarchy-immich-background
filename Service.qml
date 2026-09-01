@@ -78,6 +78,18 @@ Item {
     onKeyMissing: root.link = Link.keyLost(root.link)
   }
 
+  // Output of a local helper (hyprctl, busctl, ls, readlink): a few bytes,
+  // read once the stream ends. Past `cap` the process is killed and value()
+  // is "", so nothing over the cap is ever parsed — the rule ImmichClient
+  // applies to the scripts, applied to these too.
+  component Bounded: StdioCollector {
+    property var proc: null
+    property int cap: 65536
+    waitForEnd: false
+    onDataChanged: if (data.byteLength > cap && proc && proc.running) proc.running = false
+    function value() { return data.byteLength > cap ? "" : String(text || "") }
+  }
+
   // The plugin's own files are only ever read and written through state.py
   // (see ImmichClient.readFile/writeFile): the directory and the file are
   // checked on the descriptors then used — ours, private, a regular file,
@@ -100,14 +112,14 @@ Item {
   // is missing, refused or not JSON; a refusal is reported in the panel.
   function readStateFile(path, maxBytes, label, cb) {
     client.readFile(path, maxBytes, function(r) {
-      if (!r.ok && r.reason !== "missing") root.fail("Could not read " + label + ": " + r.stderr)
+      if (!r.ok && r.reason !== "missing") root.fail("Could not read " + label + ": " + Model.plain(r.stderr, limits.text))
       cb(r.ok ? Model.parseJson(r.text) : null)
     })
   }
 
   function writeStateFile(path, maxBytes, label, value) {
     client.writeFile(path, maxBytes, JSON.stringify(value) + "\n", function(r) {
-      if (!r.ok) root.fail("Could not write " + label + ": " + r.stderr)
+      if (!r.ok) root.fail("Could not write " + label + ": " + Model.plain(r.stderr, limits.text))
     })
   }
 
@@ -160,9 +172,10 @@ Item {
         client.prune(cacheDir, c.keep, function() { root.refreshCachedFiles() })
         break
       case "removeFile":
-        // Only ever our own downloads. An external wallpaper that fails to
-        // decode is reported, never deleted.
-        if (String(c.path).indexOf(cacheDir + "/") === 0) Util.execArgv(["rm", "-f", c.path])
+        // Only ever our own downloads: a file directly in the cache, named
+        // for an asset. An external wallpaper that fails to decode is
+        // reported, never deleted.
+        if (Model.cachedAssetId(c.path, cacheDir) !== "") Util.execArgv(["rm", "-f", c.path])
         break
     }
   }
@@ -278,8 +291,9 @@ Item {
     })
   }
 
-  // Stores the key (via the environment, never argv) then verifies the
-  // server with it. `url` is saved at the same time so one click does both.
+  // Stores the key (on the script's stdin, never argv or the environment)
+  // then verifies the server with it. `url` is saved at the same time so
+  // one click does both.
   function connect(url, key) {
     var cleanUrl = String(url || "").trim().replace(/\/+$/, "")
     var cleanKey = String(key || "").trim()
@@ -330,7 +344,7 @@ Item {
         root.checkPermissions()
         root.ensureReady()
       } else {
-        var message = parsed && parsed.error ? parsed.error : (Model.clip(r.stderr, limits.text) || "Connection failed")
+        var message = parsed && parsed.error ? parsed.error : (Model.plain(r.stderr, limits.text) || "Connection failed")
         if (r.reason === "server") serverFailed(message, message)
         else root.link = Link.failed(root.link, r.reason, "", message)
       }
@@ -346,7 +360,7 @@ Item {
       root.permissionsChecking = false
       var perms = r.ok ? Model.sanitizePermissions(r.json) : null
       if (perms) root.permissions = perms
-      else root.fail("Permission check failed: " + (Model.clip(r.stderr, limits.text) || "no answer"))
+      else root.fail("Permission check failed: " + (Model.plain(r.stderr, limits.text) || "no answer"))
     })
   }
 
@@ -356,7 +370,7 @@ Item {
   // items, or null (with lastError set) when the call failed.
   function parseList(r, label, max) {
     if (!r.ok) {
-      fail(r.reason === "parse" ? label + " was not valid JSON" : label + " failed: " + Model.clip(r.stderr, limits.text))
+      fail(r.reason === "parse" ? label + " was not valid JSON" : label + " failed: " + Model.plain(r.stderr, limits.text))
       return null
     }
     return Model.sanitizeList(r.json, max)
@@ -408,7 +422,7 @@ Item {
       root.indexing = false
       if (!r.ok) {
         // A rejected key is not a server outage: no backoff retries.
-        var why = "Could not index photos: " + Model.clip(r.stderr, limits.text)
+        var why = "Could not index photos: " + Model.plain(r.stderr, limits.text)
         if (r.reason === "server") root.serverFailed(why)
         else root.fail(why)
         return
@@ -481,7 +495,7 @@ Item {
   // The pool asset behind a cached file path, or null for an external
   // background. Wallpaper asks with the path it is actually showing.
   function assetForPath(path) {
-    var id = Model.assetIdFromPath(path)
+    var id = Model.cachedAssetId(path, cacheDir)
     return id !== "" && pool ? Model.findAsset(pool.assets, id) : null
   }
 
@@ -555,9 +569,9 @@ Item {
       'if hyprctl -j monitors 2>/dev/null | jq -e \'any(.[]; .dpmsStatus == false)\' >/dev/null; then echo hidden; ' +
       'elif hyprctl -j activewindow 2>/dev/null | jq -e \'(.fullscreen // 0) != 0 and (.fullscreen // 0) != false\' >/dev/null; then echo hidden; ' +
       'else echo visible; fi']
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.schedule({ type: "hiddenChecked", hidden: String(text || "").trim() === "hidden" })
+    stdout: Bounded {
+      proc: visibilityProc
+      onStreamFinished: root.schedule({ type: "hiddenChecked", hidden: value().trim() === "hidden" })
     }
   }
 
@@ -611,12 +625,12 @@ Item {
   // ------------------------------------------------------------ downloads
 
   function fetchDone(job, r) {
-    // The script prints the file it wrote: it must be in the cache and named
-    // for the asset that was asked for, or the result is not used.
+    // The script prints the file it wrote: it must be directly in the cache
+    // and named for the asset that was asked for, or the result is not used.
     var path = r.ok ? String(r.text) : ""
-    var placed = path.indexOf(cacheDir + "/") === 0 && Model.assetIdFromPath(path) === String(job.id)
+    var placed = Model.cachedAssetId(path, cacheDir) === String(job.id)
     if (!r.ok || !placed) {
-      var why = "Download failed: " + (Model.clip(r.stderr, limits.text) || (r.ok ? "unexpected result" : ""))
+      var why = "Download failed: " + (Model.plain(r.stderr, limits.text) || (r.ok ? "unexpected result" : ""))
       // A rejected key is not a server outage: no backoff retries.
       if (r.reason === "server" || r.ok) serverFailed(why)
       else fail(why)
@@ -641,9 +655,9 @@ Item {
   Process {
     id: meteredProc
     command: ["busctl", "get-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "Metered"]
-    stdout: StdioCollector { waitForEnd: true }
+    stdout: Bounded { proc: meteredProc }
     onExited: function(code) {
-      var value = String(stdout.text || "").trim().split(/\s+/).pop()
+      var value = stdout.value().trim().split(/\s+/).pop()
       root.metered = code === 0 && (value === "1" || value === "3")
     }
   }
@@ -657,15 +671,16 @@ Item {
   Process {
     id: listCacheProc
     command: ["bash", "-c", 'ls -t "$1"/*.* 2>/dev/null', "_", root.cacheDir]
-    stdout: StdioCollector {
-      waitForEnd: true
+    stdout: Bounded {
+      proc: listCacheProc
+      cap: 1048576
       onStreamFinished: {
-        var lines = String(text || "").split("\n")
+        var lines = value().split("\n")
         var out = []
         for (var i = 0; i < lines.length; i++) {
           var p = lines[i].trim()
-          var id = Model.assetIdFromPath(p)
-          if (p !== "" && id !== "") out.push({ path: p, id: id })
+          var id = Model.cachedAssetId(p, root.cacheDir)
+          if (id !== "") out.push({ path: p, id: id })
         }
         root.dispatch({ type: "cacheListed", files: out })
       }
@@ -772,18 +787,15 @@ Item {
   Process {
     id: readlinkProc
     command: ["readlink", "-f", root.currentBackgroundLink]
-    stdout: StdioCollector {
-      waitForEnd: true
+    stdout: Bounded {
+      proc: readlinkProc
       onStreamFinished: {
-        var path = String(text || "").trim()
+        var path = value().trim()
         if (path === "") return
         // Our own cached photo survives a shell restart as the current one.
-        var id = Model.assetIdFromPath(path)
-        if (id !== "" && path.indexOf(root.cacheDir) === 0) {
-          root.dispatch({ type: "restored", path: path, id: id })
-        } else {
-          root.showExternal(path, true)
-        }
+        var id = Model.cachedAssetId(path, root.cacheDir)
+        if (id !== "") root.dispatch({ type: "restored", path: path, id: id })
+        else root.showExternal(path, true)
       }
     }
   }
