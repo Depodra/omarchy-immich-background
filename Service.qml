@@ -42,7 +42,15 @@ Item {
   property var barWidgetRegistry: null
 
   readonly property string pluginId: Model.PLUGIN_ID
-  readonly property string pluginDir: manifest && manifest.__sourceDir ? String(manifest.__sourceDir) : ""
+  // Our own install directory, taken from this component's URL. The shell
+  // stops handing third-party plugins `manifest.__sourceDir` from 4.0.3 on,
+  // and the URL is what the shell itself loaded us from, so it is the one
+  // place the scripts are guaranteed to sit next to.
+  readonly property string pluginDir: {
+    var url = String(Qt.resolvedUrl("."))
+    if (url.indexOf("file://") !== 0) return ""
+    return decodeURIComponent(url.slice("file://".length)).replace(/\/$/, "")
+  }
   readonly property string home: Quickshell.env("HOME")
   readonly property string stateDir: home + "/.local/state/immich-background"
   readonly property string cacheDir: home + "/.cache/immich-background"
